@@ -205,6 +205,7 @@ def experiment():
     print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
+    if fault_load: inbound['udp_timeout']='2s'
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     folder=base/'session-test'
     folder.mkdir()
@@ -393,6 +394,12 @@ def experiment():
         tuples={}
         for segment in spans: tuples.update(segment[0].tuples)
         wrong={ident for ident,rev in tuples if rev and (ident,False) in tuples and tuples[ident,True]!=tuples[ident,False]}
+        for ident in sorted(wrong)[:10]:
+            src,dst=tuples[ident,False]
+            ret,remote=tuples[ident,True]
+            print('UDP mismatch',ident,'same client',src==ret,'same remote address',dst[0]==remote[0],
+                  'remote ports',int.from_bytes(dst[1],'big'),int.from_bytes(remote[1],'big'),
+                  'prior flow',any(not rev and k!=ident and pair==(src,remote) for (k,rev),pair in tuples.items()))
         print('TUN endpoint pairs',len(tuples),'mismatches',len(wrong))
         for i,ident in missing:
             hops=[]

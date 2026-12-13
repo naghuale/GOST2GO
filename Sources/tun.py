@@ -289,8 +289,7 @@ def make_config(target,name='auto',other='',process='',inverse='0',dual=False):
     addresses=tunnel_addresses(dual or any(':' in ip for ip in targets))
     obj={'log':{'level':'warn'},'inbounds':[{'type':'tun','interface_name':name,'address':addresses,
         'mtu':1360,'auto_route':True,'route_address':[ip+('/128' if ':' in ip else '/32') for ip in targets],'stack':'gvisor'}],
-        'outbounds':[{'type':'socks','tag':'xray','server':'127.0.0.1','server_port':19081,'version':'5',
-                      'inet4_bind_address':'127.0.0.1','bind_interface':'lo0'}]}
+        'outbounds':[{'type':'socks','tag':'xray','server':'127.0.0.1','server_port':19081,'version':'5'}]}
     if inverse not in ('0','1'):raise ValueError('Invalid direction')
     if other:
         dest,idx=other.split(':')
