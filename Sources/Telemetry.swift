@@ -6,6 +6,7 @@ private struct ProbeResult: Decodable {
     let ip, failure: String?
     let ms: Int?
     let tlsMS: Int?
+    let localTCPMS, readyMS, firstByteMS: Double?
     let viaChain: Bool?
 }
 
@@ -15,6 +16,8 @@ private struct ProbeResult: Decodable {
     @Published private(set) var externalIP: String?
     @Published private(set) var probeFailure: String?
     @Published private(set) var tlsMS: Int?
+    private(set) var timingHistory: [[Double?]] = []
+    @Published private(set) var milestones: [Double]?
     @Published private(set) var checking = false
 
     @Published private(set) var motion = FlowMotion()
@@ -59,12 +62,14 @@ private struct ProbeResult: Decodable {
         checking = false
         probeFailure = nil
         tlsMS = nil
+        milestones = nil
         externalIP = nil
         result = "HTTPS —"
     }
 
     func stop(keepHistory: Bool = false) {
         generation = UUID()
+        timingHistory.removeAll()
         if keepHistory { rates.interrupt() } else { rates = Rates() }
         flow = .waiting
         fadeTask?.cancel()
@@ -91,7 +96,7 @@ private struct ProbeResult: Decodable {
             watchdog.cancel()
             guard !Task.isCancelled, generation == id else { return }
             let sample = data.flatMap { try? JSONDecoder().decode(Reading.self, from: $0) }
-            if sample?.session != rates.last?.session { invalidateProbe() }
+            if sample?.session != rates.last?.session { timingHistory.removeAll(); invalidateProbe() }
             rates.record(sample)
             let state: FlowState
             if sample == nil { state = .failed }
@@ -131,6 +136,11 @@ private struct ProbeResult: Decodable {
         }
         result = "HTTPS \(ms) ms"
         tlsMS = answer.tlsMS
+        if let tcp = answer.localTCPMS, let ready = answer.readyMS, let first = answer.firstByteMS,
+           tcp >= 0, tcp <= ready, ready <= first {
+            timingHistory = Array(timingHistory.suffix(15)) + [[tcp,ready,first]]
+            milestones = [tcp,ready,first]
+        }
         externalIP = ip
     }
 

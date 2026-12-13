@@ -38,7 +38,7 @@ def sample(ports, listener=19081, exe=None):
         return {}
     import telemetry
     if exe is None:
-        exe = telemetry.engine.ROOT/'xray'/telemetry.VERSION/'xray'
+        exe = telemetry.engine.session_exe(telemetry.engine.ROOT/'xray'/telemetry.VERSION/'xray')
     pid = telemetry.owner('127.0.0.1:'+str(listener),exe)
     output = subprocess.check_output(['/usr/bin/nettop','-n','-m','tcp','-x','-t','loopback',
         '-p',str(pid),'-L','1','-J','interface,state,bytes_in,bytes_out,rtt_avg'],
@@ -76,7 +76,7 @@ def applications(ports, listener=19081, exe=None):
         pin = json.loads((engine.ROOT/'xray'/'state.json').read_bytes())['pin']
         if not isinstance(pin,str) or not re.fullmatch(r'\d+\.\d+\.\d+',pin):
             return {}
-        exe = engine.ROOT/'xray'/pin/'xray'
+        exe = engine.session_exe(engine.ROOT/'xray'/pin/'xray')
     records = subprocess.check_output(['/usr/sbin/lsof','-nP','-a',f'-iTCP:{listener}',
         '-sTCP:LISTEN,ESTABLISHED','-Fpn'],stderr=subprocess.DEVNULL,text=True,timeout=1.5)
     servers = []

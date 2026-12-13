@@ -34,7 +34,7 @@ struct ApplicationRules:View {
     private func save() {
         let path=draft.path
         guard path.hasPrefix("/"),path.utf8.count<=1024,FileManager.default.isExecutableFile(atPath:path),
-              !["xray","sing-box"].contains(URL(fileURLWithPath:path).lastPathComponent) else {
+              !["xray","xray-mtls","sing-box"].contains(URL(fileURLWithPath:path).lastPathComponent) else {
             draft.error="Select an executable application"; return
         }
         var next=model.applicationRules

@@ -27,7 +27,7 @@ def preview(q):
         if ip and (ip.version==6 and ip not in ipaddress.ip_network('2000::/3') or
                    any(ip in ipaddress.ip_network(cidr) for cidr in tun.EXCLUDED)):
             return dict(action='BYPASS',rule='Full TUN · '+str(ip))
-        if Path(path).name in ('sing-box','xray'):
+        if Path(path).name in ('sing-box','xray','xray-mtls'):
             return dict(action='REJECT',rule='Full TUN · process_name')
         a=rules.get(path,'PROXY')
         rule='PROCESS-PATH · '+a if path in rules else 'FINAL · Xray'

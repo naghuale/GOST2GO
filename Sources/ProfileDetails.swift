@@ -108,8 +108,12 @@ struct ProfileInspector: View {
 
     private func field(_ icon: String, _ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label(uiText(label), systemImage: icon).foregroundStyle(.secondary).font(.caption)
-            Text(value).font(.body.monospaced()).lineLimit(2).textSelection(.enabled).help(value)
+            Label(LocalizedStringKey(label), systemImage: icon).foregroundStyle(.secondary).font(.caption)
+            if label == "Authentication" {
+                Text(LocalizedStringKey(value)).font(.body.monospaced()).lineLimit(2)
+            } else {
+                Text(value).font(.body.monospaced()).lineLimit(2).textSelection(.enabled).help(value)
+            }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -133,7 +137,7 @@ struct ProfileInspector: View {
                         if profile.security == "AEAD" {
                             Label("AEAD",systemImage:"shield.lefthalf.filled").foregroundStyle(NexusTheme.accent)
                         } else if profile.security == "TLS" {
-                            Label("TLS",systemImage:"lock.fill").foregroundStyle(Color.mint)
+                            Label { Text("TLS") } icon: { InstrumentIcon(symbol:"lock.shield",tint:NexusTheme.signal,size:17) }.foregroundStyle(NexusTheme.signal)
                         } else {
                             Button {
                                 close()
@@ -173,7 +177,7 @@ struct ProfileInspector: View {
                     VStack(spacing: 16) {
                         HStack { field("point.3.connected.trianglepath.dotted", "Protocol", profile.kind); field("arrow.left.arrow.right", "Transport", profile.transport) }
                         Divider()
-                        HStack { field("number", "Port", String(profile.port)); field("key", "Authentication", uiText(profile.authentication)) }
+                        HStack { field("number", "Port", String(profile.port)); field("key", "Authentication", profile.authentication) }
                         Divider()
                         if let cipher = profile.cipher {
                             HStack { field("shield.lefthalf.filled","Security","AEAD"); field("key.horizontal","Cipher",cipher) }
@@ -189,7 +193,7 @@ struct ProfileInspector: View {
                 Label("Credentials hidden", systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if let manageIdentity { manageIdentity }
-                if let export { ProfileShareButton(load: export) }
+                if let export { ProfileShareButton(clientCertificate:profile.clientCertificate, load: export) }
                 if let reveal { Button("Show in Finder", action: reveal) }
                 else { Label("Keychain", systemImage: "lock.fill").foregroundStyle(.cyan) }
                 Button("Done", action: close).buttonStyle(CyberButton(kind: .primary)).keyboardShortcut(.defaultAction)

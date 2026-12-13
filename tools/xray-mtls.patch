@@ -1,0 +1,28 @@
+--- a/transport/internet/tcp/dialer.go
++++ b/transport/internet/tcp/dialer.go
+@@ -38,6 +38,25 @@
+ 			tlsConfig = config.GetTLSConfig(tls.WithOverrideName(mitmServerName))
+ 		} else {
+ 			tlsConfig = config.GetTLSConfig(tls.WithDestination(dest))
++		}
++
++		// GOST2GO: only present an explicitly configured outbound identity.
++		// Never use a verification CA or a server-side certificate callback.
++		for _, entry := range config.Certificate {
++			if entry.Usage != tls.Certificate_ENCIPHERMENT || len(entry.Key) == 0 {
++				continue
++			}
++			pair, err := gotls.X509KeyPair(entry.Certificate, entry.Key)
++			if err != nil || tlsConfig.GetClientCertificate != nil {
++				conn.Close()
++				return nil, errors.New("invalid or ambiguous client TLS identity")
++			}
++			tlsConfig.GetClientCertificate = func(req *gotls.CertificateRequestInfo) (*gotls.Certificate, error) {
++				if err := req.SupportsCertificate(&pair); err != nil {
++					return nil, err
++				}
++				return &pair, nil
++			}
+ 		}
+ 
+ 		isFromMitmVerify := false

@@ -37,7 +37,8 @@ def managed_pid(core, port):
     pin = json.loads((engine.ROOT/core/'state.json').read_text())['pin']
     if not re.fullmatch(r'\d+\.\d+\.\d+', pin):
         raise ValueError()
-    pid = owner(f'{HOST}:{port}', engine.ROOT/core/pin/core)
+    exe = engine.ROOT/core/pin/core
+    pid = owner(f'{HOST}:{port}', engine.session_exe(exe) if core=='xray' else exe)
     if engine.process(core) != pid:
         job = f'gui/{os.getuid()}/{engine.label(core)}'
         info = subprocess.check_output(['/bin/launchctl', 'print', job], text=True, timeout=1)

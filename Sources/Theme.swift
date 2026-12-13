@@ -47,7 +47,7 @@ struct WorkspaceShell: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     CyberMark().frame(width: 28, height: 28).accessibilityHidden(true)
                     Text("GOST2GO").font(.title2.bold())
@@ -59,6 +59,7 @@ struct WorkspaceShell: View {
                             .symbolVariant(navigation.selection == index ? .fill : .none)
                             .font(NexusTheme.body.weight(navigation.selection == index ? .semibold : .regular))
                             .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                            .contentShape(Rectangle())
                             .background(navigation.selection == index ? cyan.opacity(0.15) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                             .foregroundStyle(navigation.selection == index ? cyan : NexusTheme.muted)
                             .overlay(alignment: .leading) { if navigation.selection == index { RoundedRectangle(cornerRadius: 2).fill(cyan).frame(width: 3, height: 24) } }
@@ -66,7 +67,7 @@ struct WorkspaceShell: View {
                         .accessibilityAddTraits(navigation.selection == index ? .isSelected : [])
                 }
                 Spacer()
-                LanguagePicker()
+                LanguageSwitch()
                 Text(NexusTheme.version).font(.caption.monospaced()).foregroundStyle(.secondary)
             }.padding(18).frame(width: 210).background(NexusTheme.sidebar)
             Divider()

@@ -106,6 +106,7 @@ def measure(cfg, exe, name, kind, env=None):
     cfg['routing'] = dict(domainStrategy='AsIs',rules=[
         dict(type='field',inboundTag=['test'],port='53',outboundTag='lookup')]+rules)
     cfg['log'] = dict(loglevel='none')
+    exe = engine.runtime_exe(exe,cfg)
     with child([exe,'run','-format','json','-config','stdin:'],stdout=subprocess.DEVNULL,
                env=env or {'NO_PROXY':'*'},cwd=exe.parent) as proc:
         proc.stdin.write(json.dumps(cfg).encode())

@@ -36,27 +36,33 @@ final class OrbitState: ObservableObject {
     @Published var confirmingSwitch = false
     @Published var confirmingTransfer = false
     @Published var restoring = false
+    @Published var speedProfile = ""
     @Published var inspectingVault = false
 }
 private final class OrbitTime: ObservableObject {
-    var anchor = Date()
-    @Published var elapsed = 0.0
+    var clock = OrbitClock(now:ProcessInfo.processInfo.systemUptime,paused:true)
+    @Published var frozen = true
 }
 
 private struct OrbitMotion<Content: View>: View {
     let paused: Bool
+    let immediate: Bool
     let content: (Double) -> Content
-    @StateObject private var clock = OrbitTime()
+    @StateObject private var motion = OrbitTime()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0/24, paused: paused)) { tick in
-            let seconds = clock.elapsed + (paused ? 0 : max(0,tick.date.timeIntervalSince(clock.anchor)))
+        TimelineView(.animation(minimumInterval: 1.0/30, paused: motion.frozen)) { _ in
+            let seconds = motion.clock.seconds(at:ProcessInfo.processInfo.systemUptime)
             content((seconds * 0.16).truncatingRemainder(dividingBy: 2 * .pi))
         }
-        .onChange(of:paused) { _, value in
-            let now = Date()
-            if value { clock.elapsed += max(0,now.timeIntervalSince(clock.anchor)) }
-            clock.anchor = now
+        .task(id: paused ? (immediate ? 2 : 1) : 0) {
+            guard !Task.isCancelled else { return }
+            motion.clock.setPaused(paused,at:ProcessInfo.processInfo.systemUptime,immediate:immediate)
+            motion.frozen = paused && immediate
+            if paused && !immediate {
+                do { try await Task.sleep(for:.milliseconds(300)) } catch { return }
+                if !Task.isCancelled { motion.frozen = true }
+            }
         }
     }
 }
@@ -74,7 +80,7 @@ struct ProfilesView: View {
         if reduced { return "Motion reduced" }
         if phase != .active { return "Window inactive" }
         if checks.running { return "Testing…" }
-        if orbit.inspector != nil { return "Paused" }
+        if orbit.inspector != nil || checks.showSpeed { return "Paused" }
         return orbit.hovered.isEmpty ? nil : "Paused on hover"
     }
     private var locked: Bool { checks.running || model.busy || model.tun || model.engines["xray"]?.active != false }
@@ -93,12 +99,15 @@ struct ProfilesView: View {
                 profileHeaderTitle
                 if let plan = model.fallback {
                     Button { model.fallback = nil } label: {
-                        Label(uiText(plan.guarded && !model.tun ? "Waiting for TUN" : model.activeHost == plan.primary ? "Primary" : "Backup"),systemImage:"stop.circle.fill")
+                        Label((plan.smart ? (model.smartProgress.isEmpty ? "Smart · " : model.smartProgress + " · ") : "") + uiText(plan.guarded && !model.tun ? "Waiting for TUN" : model.activeHost == plan.primary ? "Primary" : "Backup"),systemImage:"stop.circle.fill")
                     }.foregroundStyle(NexusTheme.signal).help(uiText("Stop monitoring") + " · " + plan.group)
                 }
                 Spacer()
                 GroupMenu(groups: groups, host: chosen, profiles: model.profiles)
                     .disabled(model.busy || checks.running || orbit.inspectingVault)
+                Button { orbit.speedProfile = visible.contains(chosen) ? chosen : visible.first ?? ""; checks.showSpeed = true } label: {
+                    Label(uiText("Speed Test"),systemImage:"speedometer")
+                }.disabled(visible.isEmpty || checks.running || model.busy || orbit.inspectingVault)
                 profileBatchControl
                 archiveMenu
                 viewToggle
@@ -116,7 +125,7 @@ struct ProfilesView: View {
                 }.frame(maxHeight: .infinity)
             } else {
                 GeometryReader { geo in
-                    OrbitMotion(paused:orbitPause != nil) { rotation in
+                    OrbitMotion(paused:orbitPause != nil, immediate:reduced || phase != .active || checks.running || orbit.inspector != nil) { rotation in
                         orbitStage(size:geo.size,rotation:rotation)
                     }
                     .overlay(alignment:.topTrailing) {
@@ -161,6 +170,10 @@ struct ProfilesView: View {
                 ProfileDetails.load(home: home, host: host)
             }.value
             if !Task.isCancelled { orbit.details = item }
+        }
+        .onChange(of:model.smartRevision) { _,_ in checks.history = SpeedHistory() }
+        .sheet(isPresented:$checks.showSpeed) {
+            SpeedPanel(model:model,checks:checks,names:visible,selected:$orbit.speedProfile)
         }
         .sheet(isPresented:$groups.subscribing) {
             SubscriptionSheet(model:model,groups:groups)

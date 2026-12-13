@@ -14,7 +14,7 @@ struct PropertyOrbit: View {
         let height: CGFloat = compact ? 48 : 76
         let items = [(profile.kind == "Shadowsocks" ? "SS" : profile.kind, "point.3.connected.trianglepath.dotted", Color.cyan),
                      (profile.transport, "arrow.left.arrow.right", Color.indigo),
-                     (security, alert ? "exclamationmark.triangle.fill" : profile.clientCertificate ? "lock.shield.fill" : "lock.fill",
+                     (security, alert ? "exclamationmark.triangle.fill" : profile.clientCertificate ? "checkmark.seal" : profile.security == "TLS" ? "lock.shield" : profile.security == "AEAD" ? "shield" : "lock.open",
                       alert ? certificateTone.tone : profile.security == "AEAD" ? Color.cyan : profile.security == "TLS" ? Color.mint : Color.orange)]
         ZStack {
             Ellipse().stroke(.cyan.opacity(0.36), style: StrokeStyle(lineWidth: 1, dash: [2, 4])).allowsHitTesting(false)

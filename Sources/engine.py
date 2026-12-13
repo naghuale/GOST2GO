@@ -65,6 +65,43 @@ def verified(k,v):
     for n,h in manifest.items():
         check(hashlib.sha256((d/n).read_bytes()).hexdigest()==h,'File changed: '+n)
     return d/k
+def needs_mtls(cfg):
+    for ob in cfg.get('outbounds', []):
+        stream=ob.get('streamSettings') or {}
+        tls=stream.get('tlsSettings') or {}
+        if (stream.get('security')=='tls' and stream.get('network','tcp') in ('tcp','raw')
+                and any(c.get('key') for c in tls.get('certificates',[]))):
+            return True
+    return False
+
+def session_exe(exe,cfg=None):
+    if cfg is None:
+        session=ROOT/'session.json'
+        if not session.is_file():return exe
+        cfg=json.loads(session.read_bytes())
+    if not needs_mtls(cfg):return exe
+    check(exe.parent.name=='26.11.9','TCP mTLS requires Xray 26.11.9')
+    return exe.with_name('xray-mtls')
+
+def runtime_exe(exe,cfg):
+    # Keep the pinned core untouched. A sibling keeps GeoIP/GeoSite lookup intact.
+    dest=session_exe(exe,cfg)
+    if dest==exe:return exe
+    resources=Path(__file__).resolve().parent
+    expected=(resources/'mtls.sha256').read_text().strip()
+    def valid(p):
+        return not p.is_symlink() and p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest()==expected
+    if not valid(dest):
+        source=resources.parent/'MacOS'/'xray-mtls'
+        check(valid(source),'Invalid mTLS core')
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            candidate=Path(tmp)/dest.name
+            shutil.copyfile(source,candidate)
+            candidate.chmod(0o700)
+            check(valid(candidate),'Invalid mTLS copy')
+            candidate.replace(dest)
+    return dest
+
 def configuration(k):
     p=ROOT/(k+'.json')
     if not p.exists():
@@ -115,7 +152,6 @@ def stop(k):
 def start_direct(k,args,exe):
     child=subprocess.Popen(args,cwd=exe.parent,start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
-        time.sleep(.4)
         check(child.poll() is None,'Core failed to start')
         path=identity(child.pid)
         check(path==str(exe),'Could not verify process path')
@@ -124,8 +160,8 @@ def start_direct(k,args,exe):
     except Exception:
         if child.poll() is None:child.terminate()
         raise
-def start(k,v):
-    exe=validate(k,v)
+def start(k,v,validated=None):
+    exe=validated or validate(k,v)
     if k==XR:
         log=ROOT/'access.log'
         log.write_bytes(b'')
@@ -165,9 +201,48 @@ def start(k,v):
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         from telemetry import enable
         enable(cfg,v)
+        exe=runtime_exe(exe,cfg)
         save(ROOT/'session.json',cfg)
         call(exe,'run','-test','-config',ROOT/'session.json')
     launch(k,exe)
+
+def wait_ready(k,exe,config):
+    # Only negotiate SOCKS on our own unauthenticated loopback listener.
+    # A custom listener can have a different protocol or require credentials.
+    import socket
+    port=19081 if k==XR else 19080
+    inbound=next((i for i in config.get('inbounds',[]) if i.get('listen')=='127.0.0.1' and (
+        (k==XR and i.get('port')==port and i.get('protocol')=='socks'
+         and (i.get('settings') or {}).get('auth','noauth')=='noauth') or
+        (k==SB and i.get('listen_port')==port and i.get('type')=='mixed' and not i.get('users')))),None)
+    if inbound is None:
+        time.sleep(1.5)
+        check(running(k)[1],'Core stopped after launch')
+        return
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from telemetry import owner
+    deadline=time.monotonic()+4
+    delay=.025
+    while time.monotonic()<deadline:
+        try:
+            with socket.create_connection(('127.0.0.1',port),timeout=.25) as sock:
+                pid=owner('127.0.0.1:'+str(port),exe)
+                direct=process(k)
+                if direct is None:
+                    job=call('/bin/launchctl','print',domain+'/'+label(k),timeout=1)
+                    check(re.search(rf'(?m)^\s*pid = {pid}\s*$',job),'Core PID changed')
+                else:
+                    check(direct==pid,'Core PID changed')
+                sock.sendall(bytes([5,1,0]))
+                reply=sock.recv(2)
+                if len(reply)==1:reply+=sock.recv(1)
+                check(reply==bytes([5,0]),'SOCKS negotiation failed')
+                check(identity(pid)==str(exe),'Core process changed')
+                return
+        except (OSError,subprocess.SubprocessError,ValueError):
+            time.sleep(delay)
+            delay=min(.2,delay*2)
+    raise ValueError('Core listener did not become ready')
 
 def launch(k,exe):
     args=[str(exe),'run','-c' if k==SB else '-config',str(ROOT/'session.json' if k==XR else configuration(k))]
@@ -177,8 +252,39 @@ def launch(k,exe):
     except ValueError:
         if running(k)[0]:raise
         start_direct(k,args,exe)
-    time.sleep(1.5)
-    check(running(k)[1],'Core stopped after launch')
+    try:
+        wait_ready(k,exe,json.loads(Path(args[-1]).read_bytes()))
+    except Exception:
+        stop(k)
+        raise
+def core_status(k,data):
+    chain=ROOT/'chain.json'
+    versions=sorted([p.name for p in (ROOT/k).iterdir() if (p/'hash.json').is_file()],key=lambda x:tuple(map(int,x.split('.'))),reverse=True)
+    entry=chainExit=None
+    if k==XR and os.path.lexists(chain):
+        try:
+            route=json.loads(chain.read_bytes())
+            entry,chainExit=route['entry'],route.get('exit')
+        except Exception:entry='Invalid chain'
+    return dict(versions=versions,pin=data.get('pin',''),previous=data.get('previous',''),
+                active=running(k)[1],entry=entry,chainExit=chainExit)
+
+def overview_snapshot():
+    # Keep both core states and the selected profile under the same manager lock.
+    import socket
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from profile_store import active_name
+    states={}
+    for k in REPOS:
+        state=ROOT/k/'state.json'
+        states[k]=core_status(k,json.loads(state.read_bytes()) if state.exists() else {})
+    try:
+        active=active_name(ROOT,json.loads((ROOT/'xray.json').read_bytes()))
+    except (OSError,ValueError,TypeError,KeyError,IndexError):
+        active=''
+    interfaces=[f'{name}:{index}' for index,name in socket.if_nameindex() if name.startswith('utun')]
+    return dict(cores=states,host=active,interfaces=interfaces)
+
 def manage(k,action,v):
     guarded_switch=action=='guard-switch'
     if guarded_switch:
@@ -396,7 +502,7 @@ def manage(k,action,v):
         if live:return
         session=ROOT/'session.json'
         check(session.is_file() and not session.is_symlink(), 'Session unavailable')
-        exe=verified(k,old)
+        exe=runtime_exe(verified(k,old),json.loads(session.read_bytes()))
         call(exe,'run','-test','-config',session)
         if loaded:
             call('/bin/launchctl','bootout',domain+'/'+label(k))
@@ -405,32 +511,26 @@ def manage(k,action,v):
     if action=='download':print('Installed alongside: '+install(k,v));return
     if action=='restart':
         check(k==XR and running(k)[1], 'Proxy is not running')
-        validate(k,old)
+        validated=validate(k,old)
         stop(k)
-        start(k,old)
+        start(k,old,validated)
         return
     if action=='stop':
         stop(k)
         if k==XR:(ROOT/'session-policy.json').unlink(missing_ok=True)
         return
     if action=='status':
-        versions=sorted([p.name for p in (ROOT/k).iterdir() if (p/'hash.json').is_file()],key=lambda x:tuple(map(int,x.split('.'))),reverse=True)
-        entry=chainExit=None
-        if k==XR and os.path.lexists(chain):
-            try:
-                route=json.loads(chain.read_bytes())
-                entry,chainExit=route['entry'],route.get('exit')
-            except Exception:entry='Invalid chain'
-        print(json.dumps(dict(versions=versions,pin=old,previous=data.get('previous',''),active=running(k)[1],entry=entry,chainExit=chainExit)));return
+        print(json.dumps(core_status(k,data)))
+        return
     check(action in ['pin','rollback','start'],'Unknown operation')
     if action=='rollback':v=data.get('previous','')
     if action=='start':v=old
-    validate(k,v)
+    validated=validate(k,v)
     loaded,live=running(k)
     if live and old==v:return
     if loaded:stop(k)
     try:
-        if live or action=='start':start(k,v)
+        if live or action=='start':start(k,v,validated)
         if old!=v:save(state,dict(pin=v,previous=old))
     except Exception:
         stop(k)
@@ -447,5 +547,8 @@ if __name__=='__main__':
             fcntl.flock(lock,fcntl.LOCK_EX)
             k,action,v=sys.argv[1:]
             check(k in REPOS,'Invalid core')
-            manage(k,action,v)
+            if action=='snapshot':
+                print(json.dumps(overview_snapshot()))
+            else:
+                manage(k,action,v)
     except Exception as e:print(str(e) or type(e).__name__);sys.exit(1)

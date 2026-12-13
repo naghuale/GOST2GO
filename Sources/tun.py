@@ -17,6 +17,7 @@ def full_config(endpoint):
     endpoints = parse_targets(endpoint)
     if len(endpoints)>2 or endpoints != endpoint.split(','):
         raise ValueError('Expected one or two distinct public IPs')
+    config = make_config(endpoints[0],dual=True)
     routes = list(map(ipaddress.ip_network, ('0.0.0.0/0','2000::/3')))
     for hole in map(ipaddress.ip_network, (*EXCLUDED,*endpoints)):
         parent = next((net for net in routes if net.version == hole.version and hole.subnet_of(net)),None)
@@ -24,10 +25,15 @@ def full_config(endpoint):
             raise ValueError('Unsupported endpoint')
         routes.remove(parent)
         routes.extend(parent.address_exclude(hole))
-    config = make_config(endpoints[0])
-    config['inbounds'][0].update(address=['198.19.255.253/32','fdfe:dcba:9876::1/128'],
-                                 route_address=list(map(str,routes)))
-    config['route']={'rules':[{'process_name':['xray','sing-box'],'action':'reject'}],
+    for address in config['inbounds'][0]['address']:
+        host=ipaddress.ip_network(address)
+        for net in routes:
+            if host.version==net.version and host.subnet_of(net):
+                routes.remove(net)
+                routes.extend(net.address_exclude(host))
+                break
+    config['inbounds'][0].update(route_address=list(map(str,routes)))
+    config['route']={'rules':[{'process_name':['xray','xray-mtls','sing-box'],'action':'reject'}],
                      'final':'xray'}
     return config
 
@@ -49,7 +55,7 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
     for path,action in apps.items():
         if (not path.startswith('/') or path.startswith('//') or str(Path(path))!=path
                 or '..' in Path(path).parts or not path.isprintable() or len(path.encode())>1024
-                or Path(path).name in ('','xray','sing-box') or action not in ('PROXY','DIRECT','REJECT','ASK')):
+                or Path(path).name in ('','xray','xray-mtls','sing-box') or action not in ('PROXY','DIRECT','REJECT','ASK')):
             raise ValueError('Invalid application rule')
         if action=='ASK':
             user=hashlib.sha256(path.encode()).hexdigest()
@@ -91,10 +97,10 @@ def probes(endpoint):
 def check_listener(pid):
     if not re.fullmatch('[1-9][0-9]{0,8}',pid):
         raise ValueError('Invalid Xray PID')
-    result=subprocess.run(['/usr/sbin/lsof','-nP','-a','-p',pid,'-iTCP:19081','-sTCP:LISTEN','-Fnc'],
+    result=subprocess.run(['/usr/sbin/lsof','+c','0','-nP','-a','-p',pid,'-iTCP:19081','-sTCP:LISTEN','-Fnc'],
                           capture_output=True,text=True,timeout=5)
     lines=result.stdout.splitlines()
-    if result.returncode or 'cxray' not in lines or 'n127.0.0.1:19081' not in lines:
+    if result.returncode or not {'cxray','cxray-mtls'}.intersection(lines) or 'n127.0.0.1:19081' not in lines:
         raise RuntimeError('Xray listener changed')
 
 def job_active():
@@ -228,15 +234,59 @@ def parse_targets(target):
         if str(ip) not in result:result.append(str(ip))
     return result
 
-def make_config(target,name='auto',other='',process='',inverse='0'):
+def occupied_networks():
+    # Darwin prints e.g. 198.18/15 and 10 (classful), plus scoped IPv6 routes.
+    used=set()
+    for family in ('inet','inet6'):
+        raw=subprocess.check_output(['/usr/sbin/netstat','-rn','-f',family],text=True,timeout=5)
+        if 'Destination' not in raw:
+            raise RuntimeError('Cannot read interface routes')
+        for line in raw.splitlines():
+            fields=line.split()
+            if len(fields)<3 or fields[0] in ('default','Destination'):continue
+            addr,sep,length=fields[0].partition('/')
+            addr=addr.split('%')[0]
+            if family=='inet' and re.fullmatch(r'[0-9.]+',addr):
+                parts=addr.split('.')
+                length=length if sep else str(8*len(parts))
+                addr='.'.join(parts+['0']*(4-len(parts)))
+                sep='/'
+            try: net=ipaddress.ip_network(addr+sep+length,strict=False)
+            except ValueError: continue
+            # Split default routes cover the Internet, not dedicated address pools.
+            if net.prefixlen >= (8 if net.version==4 else 2): used.add(net)
+    raw=subprocess.check_output(['/sbin/ifconfig','-a'],text=True,timeout=5)
+    for ip,mask in re.findall(r'\binet ([\d.]+).*?netmask (0x[\da-fA-F]+)',raw):
+        used.add(ipaddress.ip_network((ip,str(ipaddress.IPv4Address(int(mask,16)))),strict=False))
+    for ip,prefix in re.findall(r'\binet6 ([\da-fA-F:]+)(?:%\S+)? prefixlen (\d+)',raw):
+        used.add(ipaddress.ip_network(ip+'/'+prefix,strict=False))
+    if not used: raise RuntimeError('Cannot read interface routes')
+    return used
+
+def tunnel_addresses(dual,used=None):
+    if used is None: used=occupied_networks()
+    pools=[('198.19.255.253','10.253.254.253','172.31.253.253','192.168.253.253','10.77.245.253',
+            '203.0.113.253','192.0.2.253','198.51.100.253')]
+    if dual:pools.append(('fdfe:dcba:9876::1','fd51:2ab3:af09::1','fd7a:5ca1:302e::1'))
+    result=[]
+    for pool in pools:
+        for host in pool:
+            ip=ipaddress.ip_address(host)
+            block=ipaddress.ip_network((ip,30 if ip.version==4 else 64),strict=False)
+            if not any(n.version==ip.version and n.overlaps(block) for n in used):
+                result.append(host+('/32' if ip.version==4 else '/128'))
+                break
+        else: raise RuntimeError('No free TUN address. Check VPN and LAN routes.')
+    return result
+
+def make_config(target,name='auto',other='',process='',inverse='0',dual=False):
     used=interfaces()
     if name=='auto':
         name=next(('utun'+str(i) for i in range(256) if 'utun'+str(i) not in used),None)
         if name is None:raise ValueError('No available utun')
     if not re.fullmatch('utun[0-9]{1,3}',name) or name in used:raise ValueError('Interface busy or unknown')
     targets=parse_targets(target)
-    addresses=['198.19.255.253/32']
-    if any(':' in ip for ip in targets):addresses.append('fdfe:dcba:9876::1/128')
+    addresses=tunnel_addresses(dual or any(':' in ip for ip in targets))
     obj={'log':{'level':'warn'},'inbounds':[{'type':'tun','interface_name':name,'address':addresses,
         'mtu':1360,'auto_route':True,'route_address':[ip+('/128' if ':' in ip else '/32') for ip in targets],'stack':'gvisor'}],
         'outbounds':[{'type':'socks','tag':'xray','server':'127.0.0.1','server_port':19081,'version':'5'}]}
@@ -250,6 +300,9 @@ def make_config(target,name='auto',other='',process='',inverse='0'):
                       'final':'alternate' if inverse=='1' else 'xray'}
     return obj
 def main():
+    if sys.argv[1:]==['suggest']:
+        print(' · '.join(tunnel_addresses(False)))
+        return
     if os.geteuid()!=0:raise ValueError('Administrator privileges required')
     os.umask(0o077)
     BASE.mkdir(mode=0o700,exist_ok=True)
@@ -300,6 +353,9 @@ def main():
             (folder/'recovery.json').write_text(json.dumps(dict(name=name,before=before)))
         if action=='guard':
             arm_guard(name,target,inverse)
+        addresses=config['inbounds'][0]['address']
+        if name in interfaces() or tunnel_addresses(len(addresses)>1)!=addresses:
+            raise RuntimeError('TUN allocation changed. Retry.')
         result=launch('bootstrap','system',str(job))
         if result.returncode:raise RuntimeError(result.stderr)
         time.sleep(2)
@@ -321,15 +377,15 @@ def main():
                 print('ASK '+token)
                 return
             if action=='guard':
-                print(name+' · Full TUN · Kill Switch · PF')
+                print(name+' · '+', '.join(addresses)+' · Full TUN · Kill Switch · PF')
                 return
-            print(name+' · Full TUN · IPv4 + IPv6 → Xray')
+            print(name+' · '+', '.join(addresses)+' · Full TUN · IPv4 + IPv6 → Xray')
             return
         for ip in parse_targets(target):
             route=subprocess.run(['/sbin/route','-n','get',*(['-inet6'] if ':' in ip else []),ip],capture_output=True,text=True,timeout=4)
             match=re.search(r'interface:\s*(\w+)',route.stdout)
             if route.returncode or not match or match[1]!=name or name not in interfaces():raise RuntimeError('Route '+ip+' did not switch to '+name)
-        print(name+' · '+version+' → '+', '.join(config['inbounds'][0]['route_address'])+' → Xray 127.0.0.1:19081')
+        print(name+' · '+', '.join(addresses)+' · '+version+' → '+', '.join(config['inbounds'][0]['route_address'])+' → Xray 127.0.0.1:19081')
     except Exception as original:
         try:stop()
         except Exception as cleanup:

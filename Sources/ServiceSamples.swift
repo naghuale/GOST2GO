@@ -32,13 +32,18 @@ struct ServiceSample {
         guard pin.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else { return nil }
         let folder = home.appendingPathComponent(name)
         let path = folder.appendingPathComponent(pin).appendingPathComponent(name).path
-        if let previous, let sample = read(previous.pid, expected: path), sample.start == previous.start {
+        func sampleCore(_ pid: Int32) -> Self? {
+            if let sample = read(pid, expected: path) { return sample }
+            guard name == "xray", pin == "26.11.9" else { return nil }
+            return read(pid, expected: path + "-mtls")
+        }
+        if let previous, let sample = sampleCore(previous.pid), sample.start == previous.start {
             return sample
         }
         struct Record: Decodable { let pid: Int32 }
         if let data = try? Data(contentsOf: folder.appendingPathComponent("process.json")),
            let record = try? JSONDecoder().decode(Record.self, from: data),
-           let sample = read(record.pid, expected: path) { return sample }
+           let sample = sampleCore(record.pid) { return sample }
 
         // Restrict lookup to our own launch agent. Never match other clients by binary name.
         let job = Process(), pipe = Pipe()
@@ -53,7 +58,7 @@ struct ServiceSample {
         for line in output.split(separator: "\n") {
             let parts = line.split(whereSeparator: { $0.isWhitespace })
             if parts.count == 3, parts[0] == "\"PID\"", let pid = Int32(parts[2].dropLast()) {
-                return read(pid, expected: path)
+                return sampleCore(pid)
             }
         }
         return nil

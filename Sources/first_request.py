@@ -18,7 +18,7 @@ def owner(listener,port):
     if not pid:
         raise ValueError()
     path=engine.identity(pid)
-    if not path.startswith('/') or not path.isprintable() or Path(path).name in ('xray','sing-box'):
+    if not path.startswith('/') or not path.isprintable() or Path(path).name in ('xray','xray-mtls','sing-box'):
         raise ValueError()
     return pid,path
 

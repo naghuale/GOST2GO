@@ -71,7 +71,12 @@ struct HealthOverview: View {
             ScrollView {
                 HealthWarnings(graph:graph)
                 if detail == 6 { ServiceGraph(graph:graph, history:history, controls:controls, meter:meter) }
-                else if detail == 1 { TrustView(model: trust) }
+                else if detail == 1 {
+                    VStack(spacing: 12) {
+                        ProxyMilestones(meter: meter, controls: controls)
+                        TrustView(model: trust)
+                    }
+                }
                 else if detail == 2 { Diagnostics(model: diagnostics) }
                 else if detail == 3 { ProcessBreakdown(history:history,controls:controls) }
                 else if detail == 4 { HostDiagnostics(history:history) }

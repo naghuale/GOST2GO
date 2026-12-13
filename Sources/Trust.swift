@@ -9,7 +9,16 @@ final class TrustModel: ObservableObject {
     @Published var certificateAccepted: Bool?
     @Published var validity:CertificateWindow?
     private var probe: TrustProbe?
-    func inspect() {
+    @Published var stages: [Double?]?
+    @Published var measuredHost: String?
+    private(set) var timingHistory: [[Double?]] = []
+    private var lastTarget: URL?
+    private(set) var plainHTTP = false
+    func inspect(measure: Bool = false) {
+        guard !busy else { return }
+        plainHTTP = false
+        stages = nil
+        measuredHost = nil
         validity = nil
         certificateAccepted = nil
         guard let address=URL(string:url), let host=address.host, !host.isEmpty,
@@ -17,7 +26,8 @@ final class TrustModel: ObservableObject {
             report=uiText("Enter an HTTP or HTTPS address without credentials");return
         }
         guard address.scheme?.lowercased()=="https" else {
-            report=uiText("🔓 HTTP · no TLS. No request sent.");return
+            plainHTTP = true
+            report=uiText("HTTP · no TLS. No request sent.");return
         }
         var c=URLComponents()
         c.scheme="https";c.host=host;c.port=address.port;c.path="/"
@@ -26,8 +36,23 @@ final class TrustModel: ObservableObject {
         report=uiText("Connecting to ")+host
         let p=TrustProbe()
         probe=p
-        p.run(target){[weak self] result, accepted, validity in
-            DispatchQueue.main.async {self?.validity=validity; self?.certificateAccepted=accepted; self?.report=result; self?.busy=false; self?.probe=nil}
+        p.measure = measure
+        p.run(target){[weak self] result, accepted, validity, stages in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let stages {
+                    if self.lastTarget != target { self.timingHistory.removeAll() }
+                    self.lastTarget = target
+                    self.timingHistory = Array(self.timingHistory.suffix(15)) + [stages]
+                }
+                self.stages = stages
+                self.measuredHost = host
+                self.validity = validity
+                self.certificateAccepted = accepted
+                self.report = result
+                self.busy = false
+                self.probe = nil
+            }
         }
     }
 }
@@ -36,10 +61,14 @@ final class TrustProbe: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private var result:String?
     private var accepted:Bool?
     private var validity:CertificateWindow?
-    private var done:((String,Bool?,CertificateWindow?)->Void)?
-    func run(_ url:URL, _ callback:@escaping(String,Bool?,CertificateWindow?)->Void) {
+    var measure = false
+    private var stages: [Double?]?
+    private var done:((String,Bool?,CertificateWindow?,[Double?]?)->Void)?
+    func run(_ url:URL, _ callback:@escaping(String,Bool?,CertificateWindow?,[Double?]?)->Void) {
         done=callback
         let cfg=URLSessionConfiguration.ephemeral
+        cfg.urlCache=nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.httpShouldSetCookies=false
         cfg.urlCredentialStorage=nil
         cfg.timeoutIntervalForResource=15
@@ -58,12 +87,32 @@ final class TrustProbe: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         validity = leaf.flatMap { CertificateWindow($0) }
         let same=leaf.map{SecCertificateCopyNormalizedIssuerSequence($0) == SecCertificateCopyNormalizedSubjectSequence($0)} ?? false
         let warning=same ? uiText(" · Issuer matches subject, possibly self-signed"):""
-        result=(valid ? uiText("🔒 Certificate accepted by macOS"):uiText("⚠️ Certificate rejected · ")+((error as Error?)?.localizedDescription ?? uiText("Trust error")))+warning
-        completionHandler(.cancelAuthenticationChallenge,nil)
+        result=(valid ? uiText("Certificate accepted by macOS"):uiText("Certificate rejected · ")+((error as Error?)?.localizedDescription ?? uiText("Trust error")))+warning
+        if valid && measure { completionHandler(.performDefaultHandling,nil) }
+        else { completionHandler(.cancelAuthenticationChallenge,nil) }
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard measure, let t = metrics.transactionMetrics.last, t.resourceFetchType == .networkLoad else { return }
+        func span(_ a: Date?, _ b: Date?) -> Double? {
+            guard let a, let b, b >= a else { return nil }
+            return b.timeIntervalSince(a) * 1000
+        }
+        let fresh = !t.isReusedConnection
+        let tcp = fresh && !(t.networkProtocolName?.hasPrefix("h3") ?? false)
+            ? span(t.connectStartDate,t.secureConnectionStartDate) : nil
+        let tls = fresh ? span(t.secureConnectionStartDate,t.secureConnectionEndDate) : nil
+        stages = [tcp,tls,span(t.fetchStartDate,t.responseStartDate)]
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping(URLRequest?)->Void) {completionHandler(nil)}
     func urlSession(_ session:URLSession,task:URLSessionTask,didCompleteWithError error:Error?) {
-        done?(result ?? (uiText("◌ Trust unknown · ")+(error?.localizedDescription ?? uiText("No certificate data"))), accepted, validity)
+        let trust = result ?? (uiText("Trust unknown · ") + (error?.localizedDescription ?? uiText("No certificate data")))
+        var summary = trust
+        if measure, let http = task.response as? HTTPURLResponse {
+            summary += " · HTTP " + String(http.statusCode)
+        } else if measure, accepted == true, let error {
+            summary += " · " + error.localizedDescription
+        }
+        done?(summary, accepted, validity, measure ? stages : nil)
         done=nil
     }
 }
@@ -76,14 +125,29 @@ struct TrustView: View {
             Text("Connection security").font(.title.bold())
             Text("This check uses macOS network settings. Other apps may receive a different certificate. The original path, query and cookies are omitted.")
             HStack {
-                TextField("https://example.org",text:$model.url)
+                TextField("https://example.org",text:$model.url).disabled(model.busy)
+                Button(uiText("Measure HTTPS")){model.inspect(measure:true)}.disabled(model.busy)
                 Button("Check address"){model.inspect()}.disabled(model.busy)
             }.controlSize(.large)
+            Text(uiText("Measure HTTPS sends HEAD / via macOS without following redirects.")).font(.caption).foregroundStyle(.secondary)
+            if let times = model.stages {
+                TimingStrip(labels:["TCP", "TLS", "First byte"], values:times, caption:uiText("macOS · TCP and TLS durations · first byte from start") + " · " + (model.measuredHost ?? ""),history:model.timingHistory)
+            }
             if let cert = model.validity { CyberBadge(cert.label,cert.tone) }
-            Text(uiText(model.report)).textSelection(.enabled).font(.headline)
+            let mark: TLSMark = model.plainHTTP ? .plain : model.certificateAccepted.map { $0 ? .accepted : .rejected } ?? .unknown
+            HStack(spacing:10) {
+                InstrumentIcon(symbol:mark.symbol,tint:mark.tone,size:30)
+                Text(uiText(model.report)).textSelection(.enabled).font(.headline)
+            }
             Divider()
-            Text("🔓 HTTP — unencrypted request\n🔒 TLS — certificate accepted by macOS\n⚠️ TLS — certificate validation failed\n◌ TLS — trust unknown")
-                .lineSpacing(10).foregroundStyle(.secondary)
+            VStack(alignment:.leading,spacing:9) {
+                ForEach(TLSMark.allCases,id:\.self) { state in
+                    HStack(spacing:10) {
+                        InstrumentIcon(symbol:state.symbol,tint:state.tone,size:17)
+                        Text(uiText(state.legend)).foregroundStyle(NexusTheme.ink.opacity(0.82))
+                    }
+                }
+            }
             Spacer()
         }.padding(30)
     }

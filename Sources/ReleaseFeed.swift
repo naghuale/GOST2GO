@@ -7,14 +7,14 @@ struct ReleaseFeed {
         let label:String
         init?(_ raw:String) {
             let v=raw.hasPrefix("v") ? String(raw.dropFirst()) : raw
-            guard v.range(of:#"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(alpha|beta|rc)\.[0-9]{1,6}(\.[0-9]{1,6})?)?$"#,options:.regularExpression)==v.startIndex..<v.endIndex, !v.isEmpty else {return nil}
+            guard v.range(of:#"^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}(-(alpha|beta|rc)\.[0-9]{1,6}(\.[0-9]{1,6}){0,2})?$"#,options:.regularExpression)==v.startIndex..<v.endIndex, !v.isEmpty else {return nil}
             let parts=v.split(separator:"-")
             let suffix=parts.count==2 ? parts[1].split(separator:".") : []
             let rank=["alpha":0,"beta":1,"rc":2]
             var n=parts[0].split(separator:".").compactMap{Int($0)}
             n.append(suffix.isEmpty ? 3 : rank[String(suffix[0])]!)
             n.append(contentsOf:suffix.dropFirst().compactMap{Int($0)})
-            while n.count<6 { n.append(0) }
+            while n.count<7 { n.append(0) }
             numbers=n
             label=v
         }

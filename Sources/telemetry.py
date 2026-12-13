@@ -98,18 +98,26 @@ def probe(cfg):
         '/usr/bin/curl', '-q', '--silent', '--fail', '--proto', '=https',
         '--proxy', 'socks5h://127.0.0.1:19081', '--noproxy', '',
         '--connect-timeout', '4', '--max-time', '8', '--max-filesize', '128',
-        '--write-out', '\\n%{http_code} %{time_total} %{time_appconnect}', 'https://api.ipify.org'],
+        '--write-out', '\\n%{http_code} %{time_total} %{time_appconnect} %{time_namelookup} %{time_connect} %{time_starttransfer}', 'https://api.ipify.org'],
         env={'LC_ALL': 'C'}, timeout=9, text=True)
     return parse_response(result)
 
 
 def parse_response(result):
     body, meta = result.rsplit('\n', 1)
-    status, elapsed, tls = meta.split()
+    status, elapsed, tls, *timings = meta.split()
+    extra = {}
+    if timings:
+        lookup, connected, first = map(float,timings)
+        if not 0 <= lookup <= connected <= float(tls) <= first <= float(elapsed):
+            raise ValueError()
+        # curl connects to the local SOCKS socket. appconnect includes proxy setup.
+        extra = dict(localTCPMS=(connected-lookup)*1000, firstByteMS=first*1000,
+                     readyMS=float(tls)*1000)
     if status != '200' or not 0 < float(tls) <= float(elapsed) <= 9:
         raise ValueError()
     return dict(ip=str(ipaddress.ip_address(body.strip())), ms=round(float(elapsed)*1000),
-                tlsMS=round(float(tls)*1000))
+                tlsMS=round(float(tls)*1000), **extra)
 
 
 def read(expected_session=None, path=engine.ROOT/'session.json'):
@@ -121,7 +129,7 @@ def read(expected_session=None, path=engine.ROOT/'session.json'):
         raise ValueError()
     if not re.fullmatch(r'127\.0\.0\.1:[1-9][0-9]{3,4}', address):
         raise ValueError()
-    exe = engine.ROOT/'xray'/VERSION/'xray'
+    exe = engine.session_exe(engine.ROOT/'xray'/VERSION/'xray',cfg)
     pid = owner(address, exe)
     session = f'{pid}@{address}'
     via_chain = managed_chain(cfg)

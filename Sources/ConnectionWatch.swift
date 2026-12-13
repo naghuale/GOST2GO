@@ -43,6 +43,11 @@ struct ConnectionWatch: View {
                     await plan.run(model,network,graph)
                 }
             }
+            .task(id:key + (model.fallback?.id.uuidString ?? "") + model.activeHost + String(model.tun) + String(model.guardPending)) {
+                if let plan = model.fallback, plan.smart, model.tun, model.guardPending, !model.busy {
+                    await plan.compare(model,network,graph)
+                }
+            }
             .onChange(of:armed || model.fallback != nil,initial:true) { _, value in
                 network.enable(value)
                 if !value && model.connection.offline { model.connection.pathChanged(offline:false) }

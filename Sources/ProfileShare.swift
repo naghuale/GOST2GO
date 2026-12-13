@@ -6,6 +6,9 @@ struct ProfileShare: Decodable {
     let host: String
     let outbound: String
     let uri: String?
+    let qrJSON: String?
+    let requiresIdentity: Bool
+    var qrText: String? { uri ?? qrJSON }
 
     // Integer modules, four-module quiet zone. No external QR service.
     static func code(_ uri: String) -> CGImage? {
@@ -57,6 +60,7 @@ struct ProfileShare: Decodable {
 }
 
 struct ProfileShareButton: View {
+    let clientCertificate: Bool
     let load: () async -> ProfileShare?
     @StateObject private var state = ShareState()
 
@@ -69,38 +73,44 @@ struct ProfileShareButton: View {
                     Text("Export profile").font(.headline)
                     Label("QR and copies include credentials. Share only with trusted devices.",
                           systemImage: "exclamationmark.triangle").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    if clientCertificate {
+                        Text("QR and URI exclude mTLS. Attach the certificate after import. Full JSON includes the private key.")
+                            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal:false, vertical:true)
+                    }
                     if let data = state.payload {
                         if let image = state.image {
+                            Text(data.uri == nil ? "QR · JSON" : "QR · URI").font(.caption.monospaced())
                             Image(decorative: image, scale: 1).interpolation(.none).resizable()
-                                .frame(width: 252, height: 252).frame(maxWidth: .infinity)
+                                .frame(width: 288, height: 288).frame(maxWidth: .infinity)
                         }
-                        HStack {
+                        VStack(alignment:.leading, spacing:8) {
                             if let uri = data.uri {
                                 Button("Copy URI") { state.copied(ProfileShare.copy(uri)) }
                             }
                             if let image = state.image {
                                 Button("Copy QR") { state.copied(ProfileShare.copy(nil, image: image)) }
                             }
-                            Button("Copy JSON") { state.copied(ProfileShare.copy(data.outbound)) }
+                            Button(clientCertificate ? "Copy JSON with private key" : "Copy JSON") { state.copied(ProfileShare.copy(data.outbound)) }
                         }
                     } else {
                         Button(state.busy ? "Preparing…" : "Reveal QR & export options") {
                             state.busy = true
                             let id = state.token
                             Task { @MainActor in
-                                let payload = await load()
-                                let image = await Task.detached { payload?.uri.flatMap(ProfileShare.code) }.value
+                                let result = await load()
+                                let payload = result?.requiresIdentity == clientCertificate ? result : nil
+                                let image = await Task.detached { payload?.qrText.flatMap(ProfileShare.code) }.value
                                 guard state.token == id, state.open else { return }
                                 state.busy = false
                                 state.payload = payload
                                 state.image = image
                                 if payload == nil { state.message = "Cannot export this profile" }
-                                else if image == nil { state.message = "QR unavailable. Use the available copy options." }
+                                else if image == nil { state.message = (payload?.qrText?.utf8.count ?? 0) > 2300 ? "Profile too large for QR. Copy JSON instead." : "Could not generate QR. Copy JSON instead." }
                             }
                         }.disabled(state.busy)
                     }
-                    if !state.message.isEmpty { Text(uiText(state.message)).font(.caption).foregroundStyle(.secondary) }
-                }.padding(16).frame(width: 330).background(NexusTheme.canvas)
+                    if !state.message.isEmpty { Text(LocalizedStringKey(state.message)).font(.caption).foregroundStyle(.secondary) }
+                }.padding(16).frame(width: 374).background(NexusTheme.canvas)
                 .onDisappear { state.reset() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
                     state.open = false

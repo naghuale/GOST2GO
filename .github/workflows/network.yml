@@ -1,4 +1,4 @@
-name: Beta 1.5 isolated network
+name: Beta 2.0 isolated network
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   network:
-    if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/main'
+    if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/lab/beta-2.0'
     runs-on: macos-15
     timeout-minutes: 28
     steps:

@@ -21,7 +21,7 @@ struct ServerGroupBar: View {
     private var blocked: Bool {
         guard let engine = model.engines["xray"] else { return true }
         return model.fallback != nil || model.busy || model.systemProxy.checking || model.tun || engine.entry != nil ||
-            engine.pin.isEmpty || checks.running || names.isEmpty || control.customRouting
+            engine.pin.isEmpty || checks.showSpeed || checks.running || names.isEmpty || control.customRouting
     }
 
     private var customRouting: Bool {
@@ -33,8 +33,9 @@ struct ServerGroupBar: View {
             Image(systemName:"circle.hexagongrid.fill").foregroundStyle(NexusTheme.accent)
             Picker("Server groups",selection:$groups.mode) {
                 Text("URL Test").tag(GroupMode.urlTest)
+                Text("Smart").tag(GroupMode.smart)
                 Text("Fallback").tag(GroupMode.fallback)
-            }.labelsHidden().pickerStyle(.segmented).frame(width:180).disabled(checks.running || control.monitoring)
+            }.labelsHidden().pickerStyle(.segmented).frame(width:246).disabled(checks.running || control.monitoring || model.fallback != nil)
             Button { control.priority = true } label: {
                 Label(uiText("Priority") + " · \(names.count)", systemImage:"list.number")
             }.popover(isPresented:$control.priority) { priorities }
@@ -54,6 +55,12 @@ struct ServerGroupBar: View {
             Button("Cancel",role:.cancel) {}
             Button("Run once") { run() }.disabled(blocked)
             if live {
+                if groups.mode == .smart && names.count == 2 && names.contains(model.activeHost) {
+                    Button("Smart · Full TUN + Kill Switch") {
+                        guard !blocked, !customRouting else { return }
+                        model.fallback = FallbackPlan(group:groups.current,hosts:names,primary:model.activeHost,smart:true)
+                    }.disabled(blocked)
+                }
                 if groups.mode == .fallback {
                     Button("Auto Fallback") {
                         guard !blocked, !customRouting else { return }
@@ -69,9 +76,13 @@ struct ServerGroupBar: View {
                 Button("Every 5 min") { control.approved = names; control.monitoring = true; run() }.disabled(blocked)
             }
         } message: {
-            Text(uiText(groups.mode == .urlTest ? "Select the fastest HTTPS response." : "Select the first available server in priority order.") + " " +
-                 uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. The 5-minute mode runs only in Profiles.") +
-                 (groups.mode == .fallback && live ? uiText(" Auto Fallback checks every 30s across tabs. Two failures trigger failover. Two successful probes restore the primary. For guarded mode start Full TUN with Kill Switch next. Both server IPs bypass TUN and PF permits their service ports.") : ""))
+            if groups.mode == .smart {
+                Text(uiText("Per profile via Cloudflare: 4 MiB down, 1 MiB up, up to 12 UDP probes. Repeats use 60 MiB per profile in 12 cycles. Switching interrupts connections and rechecks via api.ipify.org. Both see exit IPs. For guarded Smart select two public IP profiles, then start Full TUN with Kill Switch. It compares every 5 min across tabs."))
+            } else {
+                Text(uiText(groups.mode == .urlTest ? "Select the fastest HTTPS response." : "Select the first available server in priority order.") + " " +
+                     uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. The 5-minute mode runs only in Profiles.") +
+                     (groups.mode == .fallback && live ? uiText(" Auto Fallback checks every 30s across tabs. Two failures trigger failover. Two successful probes restore the primary. For guarded mode start Full TUN with Kill Switch next. Both server IPs bypass TUN and PF permits their service ports.") : ""))
+            }
         }
         .task(id:control.monitoring) {
             guard control.monitoring else { return }
@@ -99,7 +110,7 @@ struct ServerGroupBar: View {
                 ForEach(model.profiles.filter { !groups.includes($0) && !model.protectedProfiles.contains($0) },id:\.self) { host in
                     Button(host) { groups.toggle(host,in:groups.current) }
                 }
-            }.disabled(checks.running || control.monitoring)
+            }.disabled(checks.running || control.monitoring || model.fallback != nil)
             ScrollView {
                 ForEach(Array(names.enumerated()),id:\.element) { index,host in
                     HStack {
@@ -122,7 +133,7 @@ struct ServerGroupBar: View {
         let generation = model.connection.generation
         let hosts = names
         let wasLive = live
-        checks.runGroup(hosts,mode:groups.mode,home:model.home) { best in
+        checks.runGroup(hosts,mode:groups.mode,home:model.home,incumbent:control.monitoring ? model.activeHost : nil) { best in
             guard generation == model.connection.generation, names == hosts, live == wasLive, !blocked, !customRouting else { return }
             guard let best else { model.status = "No server responded. Profile unchanged."; return }
             guard best != model.activeHost else { model.status = "Current profile retained"; return }

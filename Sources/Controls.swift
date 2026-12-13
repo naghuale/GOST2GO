@@ -11,6 +11,11 @@ struct EngineState: Decodable {
     var previous = ""
     var active = false
 }
+private struct EngineSnapshot: Decodable {
+    let cores: [String:EngineState]
+    let host: String
+    let interfaces: [String]
+}
 struct ImportPreview: Decodable, Identifiable {
     let host, kind, transport: String
     let hasCredentials: Bool
@@ -112,7 +117,17 @@ final class ControlModel: ObservableObject {
     @Published var ruleRequest: StationDestination?
     @Published var stationProgress = "Refreshing…"
     @Published var recovery = Recovery()
-    @Published var fallback: FallbackPlan?
+    @Published var smartProgress = ""
+    @Published var smartRevision = 0
+    var nextSmart = ContinuousClock.now
+    @Published var fallback: FallbackPlan? {
+        didSet {
+            if oldValue?.id != fallback?.id {
+                nextSmart = .now
+                smartProgress = ""
+            }
+        }
+    }
     @Published var autoReconnect = UserDefaults.standard.bool(forKey:"xray.autoReconnect") {
         didSet {
             UserDefaults.standard.set(autoReconnect,forKey:"xray.autoReconnect")
@@ -139,6 +154,15 @@ final class ControlModel: ObservableObject {
     @Published var free=[String]()
     @Published var existing=[String]()
     @Published var tunName="auto"
+    @Published var proposedAddress = ""
+    @MainActor func suggestAddress() async {
+        guard !tun, let path=Bundle.main.path(forResource:"tun",ofType:"py") else { return }
+        proposedAddress = ""
+        let value = await Task.detached(priority:.utility) { [self] in
+            try? invoke("/usr/bin/python3",["-I","-B",path,"suggest"])
+        }.value
+        if !Task.isCancelled && !tun { proposedAddress = value ?? "—" }
+    }
     @Published var other=""
     @Published var appName=""
     @Published var inverse=false
@@ -262,7 +286,7 @@ final class ControlModel: ObservableObject {
             var sessionKey:String?
             var failed = false
             var msg="Status refreshed"
-            var states=[String:EngineState]()
+            var overview: EngineSnapshot?
             do {
                 if key == "vault" {
                     try ProfileVault(home: home).transfer(version, restore: action == "restore")
@@ -310,10 +334,8 @@ final class ControlModel: ObservableObject {
                 DispatchQueue.main.async { acceptBridge(key) }
             }
             do {
-                for k in ["sing-box","xray"] {
-                    let data=try invoke("/usr/bin/python3",["-I",script,k,"status",""])
-                    states[k]=try JSONDecoder().decode(EngineState.self,from:Data(data.utf8))
-                }
+                let data=try invoke("/usr/bin/python3",["-I",script,"xray","snapshot",""])
+                overview=try JSONDecoder().decode(EngineSnapshot.self,from:Data(data.utf8))
             } catch {failed=true; msg=error.localizedDescription}
             if restored { msg += " · Previous macOS proxy settings restored. Enable System Proxy again if needed." }
             let pending = FileManager.default.fileExists(atPath:"/private/var/run/local.gost2go.guard")
@@ -337,11 +359,10 @@ final class ControlModel: ObservableObject {
                 versions[id] = String(file.dropLast(5))
             }
             let archived = versions
-            let host=(try? invoke("/usr/bin/python3",["-I",Bundle.main.path(forResource:"flows",ofType:"py")!,"--host"])) ?? ""
-            let listing=(try? invoke("/usr/bin/python3",["-I","-c","import socket;print(' '.join(n+':'+str(i) for i,n in socket.if_nameindex() if n.startswith('utun')))"])) ?? ""
-            let interfaces=listing.split(separator:" ").map(String.init)
+            let host=overview?.host ?? ""
+            let interfaces=overview?.interfaces ?? []
             let unused=(0..<256).map{"utun"+String($0)}.filter{n in !interfaces.contains(where:{$0.hasPrefix(n+":")})}
-            let snapshot=states, message=msg, commandFailed=failed
+            let snapshot=overview?.cores ?? [:], message=msg, commandFailed=failed
             if key == "xray" && progress[action] != nil {
                 let success = ["start":"Xray started","stop":"Xray stopped","restart":"Xray restarted",
                                "choose":"Profile selected","chain":version.isEmpty ? "Chain disabled" : "Chain saved for next start"]
@@ -433,7 +454,7 @@ struct OrbitalSettings: View {
     @AppStorage("ui.settings.page") private var page = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack { Spacer(); LanguagePicker(); Button("Refresh") { model.command() } }
+            HStack { Spacer(); Button("Refresh") { model.command() } }
             HStack {
                 Button("Network Cores") { page = 0 }.buttonStyle(CyberButton(kind: .tab(page == 0)))
                 Button("TUN / Routes") { page = 1 }.buttonStyle(CyberButton(kind: .tab(page == 1)))
@@ -496,6 +517,15 @@ struct OrbitalSettings: View {
                             FullTunPanel(model:model)
                         } else {
                         Text("TUN / Selective routes").font(.title2.bold())
+                        if !model.tun {
+                            HStack {
+                                Label("Automatic TUN address",systemImage:"network")
+                                Text(verbatim:model.proposedAddress).font(NexusTheme.metric)
+                            }.foregroundStyle(NexusTheme.accent)
+                                .task(id:model.busy) { if !model.busy { await model.suggestAddress() } }
+                            Text("Rechecked at start. Only selected destinations use this tunnel.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                 HStack {
                     Picker("Create",selection:$model.tunName) {
                         Text("Auto").tag("auto")

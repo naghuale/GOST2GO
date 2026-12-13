@@ -1,5 +1,6 @@
 """Generate an explicit, loss-checked export from one supported outbound."""
 import base64
+import copy
 import json
 from pathlib import Path
 import runpy
@@ -90,10 +91,14 @@ def package(raw):
     # Do not export local listeners, routing, logs, or other application state.
     ob, preview = formats['parse_profile'](json.dumps(obj['outbounds'][0], ensure_ascii=False))
     result = dict(host=preview['host'], outbound=json.dumps(ob, ensure_ascii=False, separators=(',',':')))
+    # A transport URI cannot carry a client identity. Keep full JSON separate.
+    identity = ob.get('streamSettings', {}).get('tlsSettings', {}).pop('certificates', None)
+    result['requiresIdentity'] = bool(identity)
     try:
-        result['uri'] = uri_for(ob)
+        result['uri'] = uri_for(copy.deepcopy(ob))
     except (ValueError, KeyError, TypeError):
-        pass
+        # uri_for normalizes defaults. Only serialize the original transport here.
+        result['qrJSON'] = json.dumps(ob, ensure_ascii=True, separators=(',', ':'))
     return result
 
 
