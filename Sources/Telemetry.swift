@@ -17,9 +17,28 @@ private struct ProbeResult: Decodable {
     @Published private(set) var tlsMS: Int?
     @Published private(set) var checking = false
 
+    @Published private(set) var motion = FlowMotion()
+    @Published private(set) var fading = false
+    private var fadeTask: Task<Void,Never>?
+
+    private func retarget() {
+        guard motion.target != intensity else { return }
+        fadeTask?.cancel()
+        motion.set(intensity, at:Date.timeIntervalSinceReferenceDate)
+        fading = intensity == 0
+        if fading {
+            let duration = motion.duration
+            fadeTask = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(duration)) } catch { return }
+                if !Task.isCancelled { self?.fading = false }
+            }
+        }
+    }
+
     typealias Fetch = (ControlModel, String?) async -> Data?
     private let fetch: Fetch
     private var generation = UUID()
+    @Published private(set) var flow: FlowState = .waiting
     private var probeID: UUID?
 
     init(fetch: @escaping Fetch = Telemetry.runHelper) {
@@ -47,6 +66,10 @@ private struct ProbeResult: Decodable {
     func stop() {
         generation = UUID()
         rates = Rates()
+        flow = .waiting
+        fadeTask?.cancel()
+        fading = false
+        motion = FlowMotion()
         invalidateProbe()
     }
 
@@ -56,12 +79,28 @@ private struct ProbeResult: Decodable {
         let id = generation
         defer { if generation == id { stop() } }
         while enabled && !Task.isCancelled && generation == id {
+            let clock = ContinuousClock()
+            let next = clock.now.advanced(by:.seconds(2))
+            let watchdog = Task { [weak self] in
+                do { try await Task.sleep(for:.seconds(4)) } catch { return }
+                guard let self, !Task.isCancelled, self.generation == id else { return }
+                self.flow = .stale
+                self.retarget()
+            }
             let data = await fetch(model, nil)
+            watchdog.cancel()
             guard !Task.isCancelled, generation == id else { return }
             let sample = data.flatMap { try? JSONDecoder().decode(Reading.self, from: $0) }
             if sample?.session != rates.last?.session { invalidateProbe() }
             rates.record(sample)
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let state: FlowState
+            if sample == nil { state = .failed }
+            else if let speed = rates.current { state = speed.rx + speed.tx > 0 ? .active : .idle }
+            else { state = .waiting }
+            if state != flow { flow = state }
+            retarget()
+            // Never overlap subprocesses or replay missed ticks after wake.
+            try? await clock.sleep(until:max(next,clock.now.advanced(by:.milliseconds(200))))
         }
     }
 
@@ -96,7 +135,7 @@ private struct ProbeResult: Decodable {
     }
 
     var intensity: Double {
-        guard let speed = rates.current else { return 0 }
+        guard flow == .active, let speed = rates.current else { return 0 }
         return min(1, log1p(speed.rx + speed.tx) / log(10_000_001))
     }
 
@@ -106,10 +145,12 @@ private struct ProbeResult: Decodable {
         return String(format: "%.2f MiB", bytes / 1048576)
     }
 
-    var speed: String {
-        guard let s = rates.current else { return "↓ —   ↑ —" }
-        return "↓ \(format(s.rx))/s   ↑ \(format(s.tx))/s"
+    func rate(rx: Bool) -> String {
+        guard flow != .stale, let s = rates.current else { return "—" }
+        return format(rx ? s.rx : s.tx) + "/s"
     }
+
+    var speed: String { "↓ \(rate(rx:true))   ↑ \(rate(rx:false))" }
 
     var totals: String {
         guard let s = rates.last else { return "Xray SOCKS · Stats unavailable" }
@@ -127,27 +168,46 @@ struct RateHistory: View {
                 else { Text(meter.totals) }
                 Text(meter.speed)
             }.font(.caption.monospaced())
-            Canvas { ctx, size in
-                let peak = max(1, samples.reduce(0.0) { max($0, $1.rx, $1.tx) })
-                let step = size.width / 60
-                for tick in 0...4 {
-                    let x = size.width * Double(tick) / 4
-                    ctx.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)),
-                             with: .color(.white.opacity(0.08)))
-                }
-                ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)),
-                         with: .color(.white.opacity(0.16)))
-                for (i, point) in samples.enumerated() {
-                    let x = size.width - step * Double(samples.count - i)
-                    for (offset, value, color) in [(0.0, point.rx, Color.cyan), (0.5, point.tx, Color.mint)] {
-                        let h = size.height * value / peak
-                        ctx.fill(Path(CGRect(x: x + offset * step, y: size.height - h,
-                                             width: step / 2, height: h)), with: .color(color))
-                    }
-                }
-            }.frame(height: 34)
+            SignalScope(samples:samples).frame(height:34)
             Text("↓ RX").foregroundStyle(.cyan)
             Text("↑ TX").foregroundStyle(.mint)
         }.help("Last 60 speed samples · shared relative scale")
+    }
+}
+
+struct RateValue: View {
+    @ObservedObject var meter: Telemetry
+    let rx: Bool
+    var body: some View {
+        HStack(spacing:5) {
+            Text(verbatim:rx ? "↓ RX" : "↑ TX").foregroundStyle(rx ? NexusTheme.accent : NexusTheme.signal)
+            Text(verbatim:meter.rate(rx:rx)).monospacedDigit().frame(minWidth:86,alignment:.trailing)
+        }.font(NexusTheme.metric).fixedSize()
+    }
+}
+
+struct FlowBadge: View {
+    @ObservedObject var meter: Telemetry
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    var body: some View {
+        let state = meter.flow
+        let paused = reduced || scene != .active
+        let title = state == .active && paused ? (reduced ? "Motion reduced" : "Window inactive") : state.rawValue
+        CyberBadge(title, paused && state == .active ? .paused : state.tone)
+            .help(uiText("RX/TX samples every 2 s. Log pause only affects the event list."))
+    }
+}
+
+enum FlowState: String {
+    case waiting = "Sampling…", failed = "No samples", stale = "Samples delayed"
+    case idle = "Idle · 0 B/s", active = "Flow active"
+    var tone: CyberState {
+        switch self {
+        case .failed, .stale: return .warning
+        case .waiting: return .pending
+        case .idle: return .inactive
+        case .active: return .running
+        }
     }
 }

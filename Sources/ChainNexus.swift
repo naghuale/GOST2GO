@@ -12,6 +12,7 @@ struct ChainEditor: View {
     @ObservedObject var model: ControlModel
     @ObservedObject var choice: ChainChoice
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scene
     private var profiles: [String] {
         model.profiles.filter { !model.protectedProfiles.contains($0) }
     }
@@ -57,7 +58,7 @@ struct ChainEditor: View {
                 Text("Mac → Entry → Exit → Internet. Websites see the exit IP.").foregroundStyle(.secondary)
                 ZStack {
                     SignalGrid()
-                    TimelineView(.animation(minimumInterval: 1.0/15, paused: reduceMotion)) { tick in
+                    TimelineView(.animation(minimumInterval: 1.0/15, paused: reduceMotion || scene != .active)) { tick in
                         ChainNexus(entry: choice.entry, exit: choice.exit, power: 0,
                                    time: reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate,
                                    focusExit: choice.focusExit, motion: !reduceMotion)
@@ -117,7 +118,7 @@ final class PhotonClock: ObservableObject {
 
 enum PhotonStream {
     static func draw(_ ctx: inout GraphicsContext, start: CGFloat, end: CGFloat, y: CGFloat,
-                     radius: CGFloat, phase: Double, power: Double) {
+                     radius: CGFloat, phase: Double, power: Double, particles: Double = 1) {
         let span = end - start
         let strength = 0.32 + power * 0.68
         for lane in 0..<3 {
@@ -132,10 +133,11 @@ enum PhotonStream {
             for j in 1...64 { path.addLine(to: point(Double(j) / 64)) }
             ctx.stroke(path, with: .color(tint.opacity(strength * 0.09)), lineWidth: 7)
             ctx.stroke(path, with: .color(tint.opacity(strength * 0.55)), lineWidth: 0.9)
+            guard particles > 0 else { continue }
             for i in 0..<4 {
                 let u = (phase + Double(i) * 0.25 + Double(lane) * 0.083).truncatingRemainder(dividingBy: 1)
                 let head = point(u)
-                let brightness = strength * min(1, u * 18, (1 - u) * 18)
+                let brightness = particles * strength * min(1, u * 18, (1 - u) * 18)
                 let tail = max(0, u - (0.045 + 0.065 * power))
                 var trail = Path()
                 trail.move(to: point(tail))

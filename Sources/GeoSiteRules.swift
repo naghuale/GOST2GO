@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct SiteHit: Decodable {
+struct SiteHit: Decodable, Equatable {
     let line:Int
     let category,action:String
     var description:String { "GEOSITE · #\(line) · \(category) · \(action)" }

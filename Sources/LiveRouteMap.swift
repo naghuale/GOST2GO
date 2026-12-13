@@ -168,34 +168,22 @@ private struct RouteBeam: View {
 }
 
 private struct MapRates: View {
-    let values:[Double]
-    let name:String
-    let color:Color
+    let meter:Telemetry
+    let rx:Bool
     var body: some View {
         VStack(alignment:.leading,spacing:9) {
             HStack {
-                Text(name).bold()
+                Text(rx ? "↓ RX" : "↑ TX").bold()
                 Spacer()
-                Text(values.last.map { SocketSample.bytes(UInt64($0))+"/s" } ?? "—").foregroundStyle(color)
+                Text(meter.rate(rx:rx)).foregroundStyle(rx ? NexusTheme.accent : NexusTheme.signal)
             }.font(.caption.monospaced())
-            Canvas { ctx,size in
-                guard values.count>1 else { return }
-                let peak=max(1,values.max() ?? 1)
-                var path=Path()
-                for (i,v) in values.enumerated() {
-                    let p=CGPoint(x:Double(i)*size.width/Double(values.count-1),y:(1-v/peak)*size.height)
-                    if i==0 { path.move(to:p) } else { path.addLine(to:p) }
-                }
-                ctx.stroke(path,with:.color(color),lineWidth:1.6)
-                path.addLine(to:CGPoint(x:size.width,y:size.height))
-                path.addLine(to:CGPoint(x:0,y:size.height))
-                ctx.fill(path,with:.linearGradient(Gradient(colors:[color.opacity(0.34),.clear]),startPoint:.zero,endPoint:CGPoint(x:0,y:size.height)))
-            }.frame(height:78).background(SignalGrid())
+            SignalScope(samples:meter.rates.history,lane:rx).frame(height:78)
         }.padding(12).nexusPanel()
     }
 }
 
 private struct LiveRouteMap: View {
+    @Environment(\.accessibilityReduceMotion) private var reduced
     @EnvironmentObject private var gate:FirstRequest
     @ObservedObject var data:LiveData
     @ObservedObject var controls:ControlModel
@@ -257,8 +245,8 @@ private struct LiveRouteMap: View {
             }.font(.system(size:11,design:.monospaced)).padding(12)
                 .frame(maxWidth:.infinity,minHeight:130,alignment:.topLeading).nexusPanel()
             HStack(spacing:10) {
-                MapRates(values:meter.rates.history.map(\.rx),name:"↓ RX",color:NexusTheme.accent)
-                MapRates(values:meter.rates.history.map(\.tx),name:"↑ TX",color:NexusTheme.signal)
+                MapRates(meter:meter,rx:true)
+                MapRates(meter:meter,rx:false)
             }.frame(maxWidth:.infinity).help(meter.totals)
         }
     }
@@ -326,7 +314,12 @@ private struct LiveRouteMap: View {
         let start=min((selected/5)*5,max(0,events.count-5))
         VStack(spacing:12) {
             HStack {
-                CyberBadge(data.error.isEmpty ? (data.paused ? "Paused" : running ? "Xray log" : "History") : "Refresh failed",data.error.isEmpty && running && !data.paused ? .selected : .paused)
+                let pulse = cursor.pulse != .distantPast && !events.isEmpty
+                let route = events.isEmpty ? "" : events[selected][1] == "rejected" ? "REJECT" : events[selected][5]
+                let stopped = ["ASK","REJECT","Unknown"].contains(route)
+                let signal = reduced ? "Motion reduced" : activity != .active ? "Window inactive" : stopped ? route : pulse ? "Route pulse" : "Waiting for event"
+                let title = !data.error.isEmpty ? "Refresh failed" : data.paused ? "Paused" : running ? signal : "History"
+                CyberBadge(title, title == "Route pulse" ? .running : title == "Refresh failed" ? .warning : .paused)
                 Text(verbatim:"\(events.isEmpty ? 0 : selected+1) / \(events.count)").font(NexusTheme.metric)
                 Spacer()
                 Button { cursor.selected=events[selected+1].key } label:{ Image(systemName:"chevron.left") }.disabled(selected+1>=events.count).help("Older event")

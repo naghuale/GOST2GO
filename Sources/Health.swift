@@ -89,7 +89,7 @@ struct HealthOverview: View {
                                 Label(uiText(meter.checking ? uiText("Checking…") : meter.result), systemImage: "stopwatch")
                             }.fixedSize(horizontal:false,vertical:true).padding().frame(maxWidth: .infinity, minHeight: 205, alignment: .leading).nexusPanel()
                             VStack(alignment: .leading, spacing: 10) {
-                                Text("Xray traffic   ↓ RX  /  ↑ TX").font(.headline)
+                                HStack { Text("Xray traffic   ↓ RX  /  ↑ TX").font(.headline); if controls.engines["xray"]?.active == true { FlowBadge(meter:meter) } }
                                 SignalScope(samples: meter.rates.history).frame(height: 86)
                                 Text(meter.speed).font(NexusTheme.metric).foregroundStyle(cyan)
                                 Text(meter.totals).font(NexusTheme.metric)

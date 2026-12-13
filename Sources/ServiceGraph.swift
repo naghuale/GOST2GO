@@ -185,7 +185,7 @@ struct ServiceGraph: View {
                 TimelineView(.animation(minimumInterval:1/24,paused:!moving)) { frame in
                     let t = frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:4)/4
                     PhotonField(points:points,enabled:enabled,phase:moving ? t : 0,
-                                traffic:meter.intensity,focus:graph.selected)
+                                traffic:moving ? meter.motion.frame(at:frame.date.timeIntervalSinceReferenceDate).power : meter.intensity,focus:graph.selected)
                 }.allowsHitTesting(false)
                 ForEach(0..<4,id:\.self) { i in
                     node(i).position(x:geo.size.width*points[i].x,y:geo.size.height*points[i].y)
@@ -201,7 +201,9 @@ struct ServiceGraph: View {
             HStack {
                 Label("Service map",systemImage:"point.3.connected.trianglepath.dotted").font(.headline)
                 Spacer()
-                Text(meter.speed).font(NexusTheme.metric).foregroundStyle(cyan)
+                if reduced || graph.paused || phase != .active || !links.contains(true) {
+                    CyberBadge(reduced ? "Motion reduced" : graph.paused ? "Paused" : phase != .active ? "Window inactive" : "No active links",.paused)
+                } else { Text(meter.speed).font(NexusTheme.metric).foregroundStyle(cyan) }
                 Button(uiText(graph.paused ? "Resume" : "Pause")) { graph.paused.toggle() }.disabled(reduced)
                 Button(uiText(graph.checking ? "Measuring…" : "Measure SOCKS")) {
                     let pids = history.corePIDs

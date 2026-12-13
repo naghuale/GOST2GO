@@ -4,7 +4,7 @@ import Combine
 import AppKit
 import UniformTypeIdentifiers
 
-struct SocketSample: Decodable {
+struct SocketSample: Decodable, Equatable {
     let rx, tx: UInt64
     let rtt: Double?
 
@@ -18,7 +18,7 @@ struct SocketSample: Decodable {
     var latency:String { rtt.map { String(format:"%.2f ms",$0) } ?? "—" }
 }
 
-struct ClientProcess: Decodable {
+struct ClientProcess: Decodable, Equatable {
     let pid: Int32
     var name: String
     var icon: NSImage? = nil
@@ -66,7 +66,7 @@ struct TrafficRow {
     }
 }
 
-struct Snapshot: Decodable {
+struct Snapshot: Decodable, Equatable {
     var sites: [String:SiteHit]? = nil
     var owners = [String:ClientProcess]()
     var samples = [String:SocketSample]()
@@ -103,8 +103,8 @@ final class LiveData:ObservableObject {
                 next.owners[key] = resolved[raw.pid]
             }
         }
-        hidden.formIntersection(snap.ids)
-        snapshot = next
+        if !hidden.isEmpty { hidden.formIntersection(snap.ids) }
+        if snapshot != next { snapshot = next }
     }
 
     var logRows:[TrafficRow] {
@@ -145,7 +145,7 @@ final class LiveData:ObservableObject {
 struct LiveView: View {
     @ObservedObject var data:LiveData
     @ObservedObject var controls:ControlModel
-    @ObservedObject var meter: Telemetry
+    let meter: Telemetry
     let cyan=NexusTheme.accent
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var activity
@@ -294,6 +294,7 @@ struct LiveView: View {
         VStack(spacing:12) {
             HStack {
                 CyberBadge(running ? "Running" : "Stopped", running ? .running : .inactive)
+                if running { FlowBadge(meter:meter) }
                 Spacer()
                 Toggle("TCP",isOn:$data.socketMode).toggleStyle(.switch)
                 Button(data.paused ? "Resume" : "Pause log") { data.paused.toggle() }
@@ -359,7 +360,6 @@ private struct TrafficPulse: View {
     let routed: Bool
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var scene
-    @StateObject private var clock = PhotonClock()
 
     private func ring(_ symbol:String, _ color:Color, _ phase:Double) -> some View {
         ZStack {
@@ -372,34 +372,33 @@ private struct TrafficPulse: View {
     }
 
     var body: some View {
-        let power = active ? meter.intensity : 0
-        let moving = !reduced && scene == .active && power > 0
+        let moving = active && !reduced && scene == .active && (meter.fading || meter.intensity > 0)
         VStack(spacing:8) {
             TimelineView(.animation(minimumInterval:1.0/24,paused:!moving)) { timeline in
-                let phase = moving ? clock.position(timeline.date.timeIntervalSinceReferenceDate) : 0
+                let frame = meter.motion.frame(at:timeline.date.timeIntervalSinceReferenceDate)
+                let power = active ? (moving ? frame.power : meter.intensity) : 0
+                let phase = reduced ? 0 : frame.phase
+                let light = min(1,power*4)
                 HStack(spacing:0) {
                     VStack(alignment:.trailing,spacing:6) {
                         Text("01 · INBOUND").foregroundStyle(NexusTheme.accent)
                         Text("127.0.0.1:19081")
                     }.frame(width:132,alignment:.trailing).padding(.trailing,12)
-                    ring("waveform.path.ecg",NexusTheme.accent,phase)
+                    ring("waveform.path.ecg",NexusTheme.accent,phase).opacity(0.58 + 0.42*light)
                     Canvas { ctx,size in
-                        PhotonStream.draw(&ctx,start:0,end:size.width,y:size.height/2,radius:103,phase:phase,power:power)
-                    }.frame(height:72).opacity(active ? 1 : 0.32)
-                    ring(routed ? "point.3.connected.trianglepath.dotted" : "globe",NexusTheme.signal,1-phase)
+                        PhotonStream.draw(&ctx,start:0,end:size.width,y:size.height/2,radius:103,phase:phase,power:power,particles:light)
+                    }.frame(height:72).opacity(0.32 + 0.68*light)
+                    ring(routed ? "point.3.connected.trianglepath.dotted" : "globe",NexusTheme.signal,1-phase).opacity(0.58 + 0.42*light)
                     VStack(alignment:.leading,spacing:6) {
                         Text(LocalizedStringKey(routed ? "02 · ROUTING" : "02 · EXIT")).foregroundStyle(NexusTheme.signal)
                         Text(routed ? uiText("Policy engine") : exit).lineLimit(1).truncationMode(.middle).help(exit)
                     }.frame(width:132,alignment:.leading).padding(.leading,12)
                 }.font(NexusTheme.metric)
-            }.onChange(of:power,initial:true) { _, value in
-                clock.update(value,at:Date.timeIntervalSinceReferenceDate)
             }
             HStack(spacing:14) {
-                Text("↓ RX").foregroundStyle(NexusTheme.accent)
+                RateValue(meter:meter,rx:true)
                 SignalScope(samples:meter.rates.history).frame(height:40)
-                Text("↑ TX").foregroundStyle(NexusTheme.signal)
-                Text(meter.speed).fixedSize()
+                RateValue(meter:meter,rx:false)
             }.font(NexusTheme.metric)
         }.padding(14).background(SignalGrid().opacity(0.6)).nexusPanel()
     }

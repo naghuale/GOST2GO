@@ -32,6 +32,7 @@ struct CoreOrbit: View {
     let tint: Color
     let live: Bool
     let cpu: Double?
+    @Environment(\.scenePhase) private var scene
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
@@ -45,7 +46,7 @@ struct CoreOrbit: View {
                 .rotationEffect(.degrees(-90)).padding(10)
                 .animation(reduced ? nil : .easeOut(duration: 0.55), value: cpu)
             if live {
-                TimelineView(.animation(minimumInterval: 1/15, paused: reduced)) { frame in
+                TimelineView(.animation(minimumInterval: 1/15, paused: reduced || scene != .active)) { frame in
                     let phase = reduced ? 0 : frame.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 8) / 8
                     ZStack {
                         Circle().trim(from: 0.38, to: 1)

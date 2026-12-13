@@ -220,11 +220,11 @@ def interfaces():
     return {name:i for i,name in socket.if_nameindex() if re.fullmatch('utun[0-9]+',name)}
 def parse_targets(target):
     parts = re.split(r'[,\s]+', target.strip())
-    if not parts or len(parts)>32:raise ValueError('Укажите от 1 до 32 IP-адреса')
+    if not parts or len(parts)>32:raise ValueError('Enter 1 to 32 IP addresses')
     result=[]
     for part in parts:
         ip=ipaddress.ip_address(part)
-        if not ip.is_global or ip.is_multicast or ip.is_reserved or (ip.version == 6 and (ip.ipv4_mapped or ip.scope_id or ip.sixtofour or ip.teredo)):raise ValueError('Только публичные IPv4/IPv6 без переходных адресов')
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or (ip.version == 6 and (ip.ipv4_mapped or ip.scope_id or ip.sixtofour or ip.teredo)):raise ValueError('Only public IPv4 or IPv6 addresses without transition mechanisms are allowed')
         if str(ip) not in result:result.append(str(ip))
     return result
 
@@ -232,32 +232,32 @@ def make_config(target,name='auto',other='',process='',inverse='0'):
     used=interfaces()
     if name=='auto':
         name=next(('utun'+str(i) for i in range(256) if 'utun'+str(i) not in used),None)
-        if name is None:raise ValueError('Нет свободного utun')
-    if not re.fullmatch('utun[0-9]{1,3}',name) or name in used:raise ValueError('Интерфейс занят или неизвестен')
+        if name is None:raise ValueError('No available utun')
+    if not re.fullmatch('utun[0-9]{1,3}',name) or name in used:raise ValueError('Interface busy or unknown')
     targets=parse_targets(target)
     addresses=['198.19.255.253/32']
     if any(':' in ip for ip in targets):addresses.append('fdfe:dcba:9876::1/128')
     obj={'log':{'level':'warn'},'inbounds':[{'type':'tun','interface_name':name,'address':addresses,
         'mtu':1360,'auto_route':True,'route_address':[ip+('/128' if ':' in ip else '/32') for ip in targets],'stack':'gvisor'}],
         'outbounds':[{'type':'socks','tag':'xray','server':'127.0.0.1','server_port':19081,'version':'5'}]}
-    if inverse not in ('0','1'):raise ValueError('Неверное направление')
+    if inverse not in ('0','1'):raise ValueError('Invalid direction')
     if other:
         dest,idx=other.split(':')
-        if str(used.get(dest))!=idx or dest not in used:raise ValueError('Выходной интерфейс изменился')
-        if not re.fullmatch(r'[a-zA-Z0-9 ._+-]{1,80}',process):raise ValueError('Проверьте имя процесса')
+        if str(used.get(dest))!=idx or dest not in used:raise ValueError('Exit interface changed')
+        if not re.fullmatch(r'[a-zA-Z0-9 ._+-]{1,80}',process):raise ValueError('Check the process name')
         obj['outbounds'].append({'type':'direct','tag':'alternate','bind_interface':dest})
         obj['route']={'rules':[{'process_name':[process],'action':'route','outbound':'xray' if inverse=='1' else 'alternate'}],
                       'final':'alternate' if inverse=='1' else 'xray'}
     return obj
 def main():
-    if os.geteuid()!=0:raise ValueError('Нужны права администратора')
+    if os.geteuid()!=0:raise ValueError('Administrator privileges required')
     os.umask(0o077)
     BASE.mkdir(mode=0o700,exist_ok=True)
-    if BASE.is_symlink() or BASE.stat().st_uid or BASE.stat().st_mode&0o077:raise RuntimeError('Небезопасный каталог')
+    if BASE.is_symlink() or BASE.stat().st_uid or BASE.stat().st_mode&0o077:raise RuntimeError('Unsafe directory')
     os.chdir(BASE)
     lock=(BASE/'lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX)
-    if len(sys.argv)<2:raise ValueError('Укажите start или stop')
+    if len(sys.argv)<2:raise ValueError('Specify start or stop')
     if sys.argv[1]=='inspect':
         inspect_guard()
         print('PF enabled · session rules match')
@@ -266,9 +266,9 @@ def main():
         stop(sys.argv[1]=='recover')
         print('TUN stopped · session released')
         return
-    if len(sys.argv)!=9:raise ValueError('Неверное число аргументов')
+    if len(sys.argv)!=9:raise ValueError('Invalid argument count')
     _,action,version,source,target,name,other,process,inverse=sys.argv
-    if action not in ('start','full','guard') or version not in TRUST:raise ValueError('Версия не разрешена для TUN')
+    if action not in ('start','full','guard') or version not in TRUST:raise ValueError('Unsupported TUN version')
     if (BASE/'guard.json').exists() or MARKER.exists() or job_active() or any(BASE.glob('session-*')):
         raise RuntimeError('Stop TUN first')
     full=action in ('full','guard')
@@ -284,7 +284,7 @@ def main():
     cfg=folder/'tun.json'
     try:
         with open(source,'rb') as f:raw=f.read(160000000)
-        if hashlib.sha256(raw).hexdigest()!=TRUST[version]:raise ValueError('Хеш ядра не совпал')
+        if hashlib.sha256(raw).hexdigest()!=TRUST[version]:raise ValueError('Core hash mismatch')
         exe.write_bytes(raw)
         exe.chmod(0o700)
         cfg.write_text(json.dumps(config))
@@ -328,12 +328,12 @@ def main():
         for ip in parse_targets(target):
             route=subprocess.run(['/sbin/route','-n','get',*(['-inet6'] if ':' in ip else []),ip],capture_output=True,text=True,timeout=4)
             match=re.search(r'interface:\s*(\w+)',route.stdout)
-            if route.returncode or not match or match[1]!=name or name not in interfaces():raise RuntimeError('Маршрут '+ip+' не перешёл на '+name)
+            if route.returncode or not match or match[1]!=name or name not in interfaces():raise RuntimeError('Route '+ip+' did not switch to '+name)
         print(name+' · '+version+' → '+', '.join(config['inbounds'][0]['route_address'])+' → Xray 127.0.0.1:19081')
     except Exception as original:
         try:stop()
         except Exception as cleanup:
-            raise RuntimeError(f'{original}; ошибка очистки TUN: {cleanup}') from original
+            raise RuntimeError(f'{original}. TUN cleanup failed: {cleanup}') from original
         raise
 if __name__=='__main__':
     try:main()

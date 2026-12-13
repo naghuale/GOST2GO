@@ -11,6 +11,7 @@ struct Reading: Decodable {
 }
 
 struct Speed {
+    let recorded = Date()
     let rx, tx: Double
 }
 

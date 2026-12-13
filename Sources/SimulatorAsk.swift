@@ -63,7 +63,7 @@ private struct AskCard: View {
             guard ["rule","allow","deny"].contains(button) else { return }
             web.evaluateJavaScript("if (pending) document.getElementById('\(button)').click()")
         }
-        let host=NSHostingView(rootView:card)
+        let host=NSHostingView(rootView:card.environment(\.locale,InterfaceLanguage.locale))
         let window=NSPanel(contentRect:NSRect(origin:.zero,size:host.fittingSize),
                            styleMask:[.nonactivatingPanel,.fullSizeContentView,.titled],backing:.buffered,defer:false)
         window.titleVisibility = .hidden

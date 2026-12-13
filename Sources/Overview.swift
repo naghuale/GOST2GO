@@ -25,13 +25,14 @@ struct OverviewView: View {
             }
             ZStack(alignment: .top) {
                 SignalGrid().clipShape(RoundedRectangle(cornerRadius: 12))
-                TimelineView(.animation(minimumInterval: meter.intensity > 0 ? 1.0/24 : 1.0/10, paused: reduceMotion || phase != .active || chain.open)) { timeline in
-                    let power = active ? meter.intensity : 0
+                TimelineView(.animation(minimumInterval: (meter.fading || meter.intensity > 0) ? 1.0/24 : 1.0/10, paused: reduceMotion || phase != .active || chain.open)) { timeline in
+                    let frame = meter.motion.frame(at:timeline.date.timeIntervalSinceReferenceDate)
+                    let power = active ? (reduceMotion ? meter.intensity : frame.power) : 0
                     let time = reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate
                     if let entry = model.engines["xray"]?.entry {
                         ChainNexus(entry: entry, exit: model.engines["xray"]?.chainExit ?? model.activeHost, power: meter.rates.last?.viaChain == true ? power : 0, time: time, status:model.connection.phase)
                     } else {
-                        NexusCanvas(intensity: power, time: time, status:model.connection.phase).accessibilityLabel("Xray traffic activity")
+                        NexusCanvas(intensity: power, time: time, progress: reduceMotion ? 0 : frame.phase, status:model.connection.phase).accessibilityLabel("Xray traffic activity")
                     }
                 }
                 HStack {
@@ -53,10 +54,10 @@ struct OverviewView: View {
             VStack(spacing: 5) {
                 HStack {
                     Label("Traffic", systemImage: "arrow.up.arrow.down").foregroundStyle(cyan)
+                    if active { FlowBadge(meter:meter) }
                     Spacer()
-                    Text("↓ RX").foregroundStyle(cyan)
-                    Text("↑ TX").foregroundStyle(NexusTheme.signal)
-                    Text(meter.speed).font(NexusTheme.metric)
+                    RateValue(meter:meter,rx:true)
+                    RateValue(meter:meter,rx:false)
                     Spacer()
                     Text(meter.checking ? "HTTPS…" : meter.result).monospaced()
                 }
@@ -78,6 +79,7 @@ private struct NexusCanvas: View {
     let intensity: Double
     private var active: Bool { intensity > 0 }
     let time: Double
+    let progress: Double
     let status: ConnectionManager.Phase
     var body: some View {
         Canvas { ctx, size in
@@ -122,17 +124,17 @@ private struct NexusCanvas: View {
                 let base = r*0.78
                 let length = active ? 3+16*intensity*abs(sin(a*7+t*2)*cos(a*3-t)) : 3
                 var p=Path(); p.move(to:CGPoint(x:x+cos(a)*base,y:y+sin(a)*base)); p.addLine(to:CGPoint(x:x+cos(a)*(base+length),y:y+sin(a)*(base+length)))
-                ctx.stroke(p,with:.color(i<48 ? c : Color.mint.opacity(active ? 0.8 : 0.2)),lineWidth:1.6)
+                ctx.stroke(p,with:.color(i<48 ? c : Color.mint.opacity(0.2 + 0.6*min(1,intensity*4))),lineWidth:1.6)
             }
             for side in [-1.0,1.0] { for i in 0..<7 {
                 let end=x+side*size.width*0.47, yy=y+Double(i-3)*r*0.22
                 let start=x+side*r*0.35
                 var p=Path(); p.move(to:CGPoint(x:start,y:y)); p.addQuadCurve(to:CGPoint(x:end,y:yy),control:CGPoint(x:x+side*r*1.5,y:y))
-                ctx.stroke(p,with:.color(c.opacity(active ? 0.13 : 0.04)),lineWidth:5)
+                ctx.stroke(p,with:.color(c.opacity(0.04 + 0.09*min(1,intensity*4))),lineWidth:5)
                 ctx.stroke(p,with:.color(c.opacity(0.12 + 0.63 * intensity)),lineWidth:1.2)
-                if active { let u=(t*0.4+Double(i)*0.17).truncatingRemainder(dividingBy:1), v=1-u
+                if active { let u=(progress+Double(i)*0.17).truncatingRemainder(dividingBy:1), v=1-u
                     let px=v*v*start+2*v*u*(x+side*r*1.5)+u*u*end, py=v*v*y+2*v*u*y+u*u*yy
-                    ctx.fill(Path(ellipseIn:CGRect(x:px-2,y:py-2,width:4,height:4)),with:.color(.mint))
+                    ctx.fill(Path(ellipseIn:CGRect(x:px-2,y:py-2,width:4,height:4)),with:.color(.mint.opacity(min(1,intensity*4))))
                 }
             }}
             let core=Path(ellipseIn:CGRect(x:x-r*0.34,y:y-r*0.34,width:r*0.68,height:r*0.68))

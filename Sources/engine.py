@@ -10,7 +10,7 @@ def check(ok,message):
     if not ok: raise ValueError(message)
 def call(*args,timeout=20):
     r=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
-    if r.returncode:raise ValueError((r.stderr or r.stdout or 'Ошибка запуска')[:350])
+    if r.returncode:raise ValueError((r.stderr or r.stdout or 'Launch failed')[:350])
     return r.stdout
 def save(p,obj):
     tmp=p.with_suffix('.tmp')
@@ -19,16 +19,16 @@ def save(p,obj):
 def fetch(url,limit):
     r=subprocess.run(['/usr/bin/curl','-q','-fsSL','--proto','=https','--proto-redir','=https','--max-time','100','--max-filesize',str(limit),url],capture_output=True,timeout=110)
     check(not r.returncode,r.stderr.decode(errors='replace')[:240])
-    check(len(r.stdout)<=limit,'Размер превышен')
+    check(len(r.stdout)<=limit,'Size limit exceeded')
     return r.stdout
 def asset(k,v):
     return 'sing-box-'+v+'-darwin-arm64.tar.gz' if k==SB else 'Xray-macos-arm64-v8a.zip'
 def install(k,v):
     repo=REPOS[k]
-    check(not v or re.fullmatch(r'\d+\.\d+\.\d+',v),'Формат версии X.Y.Z')
+    check(not v or re.fullmatch(r'\d+\.\d+\.\d+',v),'Use version format X.Y.Z')
     meta=json.loads(fetch('https://api.github.com/repos/'+repo+'/releases/'+('tags/v'+v if v else 'latest'),12000000))
     tag=meta['tag_name']
-    check(re.fullmatch(r'v\d+\.\d+\.\d+',tag) and not meta['prerelease'] and (not v or tag=='v'+v),'Нужен стабильный релиз')
+    check(re.fullmatch(r'v\d+\.\d+\.\d+',tag) and not meta['prerelease'] and (not v or tag=='v'+v),'A stable release is required')
     v=tag[1:]
     dest=ROOT/k/v
     if dest.exists():
@@ -37,33 +37,33 @@ def install(k,v):
     name=asset(k,v)
     info=next(a for a in meta['assets'] if a['name']==name)
     blob=fetch('https://github.com/'+repo+'/releases/download/'+tag+'/'+name,130000000)
-    check(info.get('digest')=='sha256:'+hashlib.sha256(blob).hexdigest(),'SHA-256 архива не подтверждён')
+    check(info.get('digest')=='sha256:'+hashlib.sha256(blob).hexdigest(),'Archive SHA-256 verification failed')
     with tempfile.TemporaryDirectory(dir=ROOT/k) as tmp:
         stage=Path(tmp)/'new'
         stage.mkdir()
         if k==SB:
             with tarfile.open(fileobj=io.BytesIO(blob),mode='r:gz') as ar:
                 member=next(m for m in ar if m.isfile() and Path(m.name).name==k)
-                check(member.size<200000000,'Размер ядра')
+                check(member.size<200000000,'Core exceeds size limit')
                 (stage/k).write_bytes(ar.extractfile(member).read())
         else:
             with zipfile.ZipFile(io.BytesIO(blob)) as ar:
                 for n in [XR,'geoip.dat','geosite.dat']:
                     if n in ar.namelist():
-                        check(ar.getinfo(n).file_size<200000000,'Размер файла')
+                        check(ar.getinfo(n).file_size<200000000,'File exceeds size limit')
                         (stage/n).write_bytes(ar.read(n))
         (stage/k).chmod(0o700)
-        check(v in call(stage/k,'version').splitlines()[0],'Версия не совпала')
+        check(v in call(stage/k,'version').splitlines()[0],'Version mismatch')
         save(stage/'hash.json',{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.iterdir()})
         stage.rename(dest)
     return v
 def verified(k,v):
-    check(re.fullmatch(r'\d+\.\d+\.\d+',v or ''),'Сначала выберите версию')
+    check(re.fullmatch(r'\d+\.\d+\.\d+',v or ''),'Select a version first')
     d=ROOT/k/v
     manifest=json.loads((d/'hash.json').read_text())
-    check(k in manifest and set(manifest)<={k,'geoip.dat','geosite.dat'},'Повреждён манифест')
+    check(k in manifest and set(manifest)<={k,'geoip.dat','geosite.dat'},'Invalid manifest')
     for n,h in manifest.items():
-        check(hashlib.sha256((d/n).read_bytes()).hexdigest()==h,'Файл изменён: '+n)
+        check(hashlib.sha256((d/n).read_bytes()).hexdigest()==h,'File changed: '+n)
     return d/k
 def configuration(k):
     p=ROOT/(k+'.json')
@@ -106,7 +106,7 @@ def stop(k):
         for _ in range(40):
             if not process(k):break
             time.sleep(.1)
-        check(not process(k),'Процесс не остановился')
+        check(not process(k),'Process did not stop')
         (ROOT/k/'process.json').unlink(missing_ok=True)
     elif running(k)[0]:call('/bin/launchctl','bootout',domain+'/'+label(k))
     if k==XR:
@@ -116,11 +116,11 @@ def start_direct(k,args,exe):
     child=subprocess.Popen(args,cwd=exe.parent,start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
         time.sleep(.4)
-        check(child.poll() is None,'Ядро не запустилось')
+        check(child.poll() is None,'Core failed to start')
         path=identity(child.pid)
-        check(path==str(exe),'Не удалось проверить путь процесса')
+        check(path==str(exe),'Could not verify process path')
         save(ROOT/k/'process.json',dict(pid=child.pid,identity=path))
-        check(process(k)==child.pid,'Не удалось подтвердить PID')
+        check(process(k)==child.pid,'Could not verify PID')
     except Exception:
         if child.poll() is None:child.terminate()
         raise
@@ -157,7 +157,7 @@ def start(k,v):
             outputs[0].setdefault('tag', 'proxy')
         if policy.exists():
             rule=json.loads(policy.read_text())
-            check(len(cfg['outbounds'])==1 and 'routing' not in cfg,'Доступно для импортированного профиля')
+            check(len(cfg['outbounds'])==1 and 'routing' not in cfg,'Requires an imported profile')
             cfg['outbounds'].append(dict(protocol='blackhole',tag='gost2go-block'))
             cfg['routing']={'rules':[rule]}
         cfg.setdefault('log',{}).update(access=str(log),loglevel='warning')
@@ -178,7 +178,7 @@ def launch(k,exe):
         if running(k)[0]:raise
         start_direct(k,args,exe)
     time.sleep(1.5)
-    check(running(k)[1],'Ядро остановилось после запуска')
+    check(running(k)[1],'Core stopped after launch')
 def manage(k,action,v):
     guarded_switch=action=='guard-switch'
     if guarded_switch:
@@ -191,14 +191,14 @@ def manage(k,action,v):
     if k==XR and os.path.lexists(chain) and action in ('choose','profile','replace-profile','switch-profile','deny','allow'):
         raise ValueError('Disable Proxy Chain in Overview first')
     if action in ('deny','allow'):
-        check(k==XR and running(k)[1],'Нужен работающий Xray')
+        check(k==XR and running(k)[1],'Start Xray first')
         check(not (ROOT/'routing.conf').exists(),'Edit routing.conf instead of temporary session rules')
         import ipaddress
         policy=ROOT/'session-policy.json'
         prior=json.loads(policy.read_text()) if policy.exists() else None
         if action=='deny':
             host,net,port=v.split('|')
-            check(re.fullmatch(r'[A-Za-z0-9._:-]{1,253}',host) and net in ['tcp','udp'] and 0<=int(port)<=65535,'Неверная цель')
+            check(re.fullmatch(r'[A-Za-z0-9._:-]{1,253}',host) and net in ['tcp','udp'] and 0<=int(port)<=65535,'Invalid destination')
             obj=dict(type='field',network=net,outboundTag='gost2go-block')
             try:obj['ip']=[str(ipaddress.ip_address(host))]
             except ValueError:obj['domain']=['full:'+host]
@@ -214,7 +214,7 @@ def manage(k,action,v):
             stop(k)
             start(k,old)
             raise
-        print('Правило обновлено')
+        print('Rule updated')
         return
     if k==XR and action in ('chain','choose','switch-profile','profile','replace-profile','create-profile','copy-import','edit-profile','bind-identity','duplicate-profile','archive-profile','restore-profile'):
         if action!='switch-profile':
@@ -384,8 +384,8 @@ def manage(k,action,v):
                 save(ROOT/"active-profile.json",host)
                 (ROOT/'access.log').write_bytes(b'')
                 (ROOT/'session-policy.json').unlink(missing_ok=True)
-        except Exception:raise ValueError('Не удалось завершить импорт. Проверьте профиль и архив.')
-        print('Установлен профиль '+ob['protocol']+(' с TLS' if ob.get('streamSettings',{}).get('security')=='tls' else ' без TLS'))
+        except Exception:raise ValueError('Import failed. Check the profile and archive.')
+        print('Installed profile '+ob['protocol']+(' with TLS' if ob.get('streamSettings',{}).get('security')=='tls' else ' without TLS'))
         return
     if action=='recover':
         check(k==XR and old and old==v, 'Xray version changed')
@@ -402,7 +402,7 @@ def manage(k,action,v):
             call('/bin/launchctl','bootout',domain+'/'+label(k))
         launch(k,exe)
         return
-    if action=='download':print('Установлено рядом: '+install(k,v));return
+    if action=='download':print('Installed alongside: '+install(k,v));return
     if action=='restart':
         check(k==XR and running(k)[1], 'Proxy is not running')
         validate(k,old)
@@ -422,7 +422,7 @@ def manage(k,action,v):
                 entry,chainExit=route['entry'],route.get('exit')
             except Exception:entry='Invalid chain'
         print(json.dumps(dict(versions=versions,pin=old,previous=data.get('previous',''),active=running(k)[1],entry=entry,chainExit=chainExit)));return
-    check(action in ['pin','rollback','start'],'Неизвестная операция')
+    check(action in ['pin','rollback','start'],'Unknown operation')
     if action=='rollback':v=data.get('previous','')
     if action=='start':v=old
     validate(k,v)
@@ -438,7 +438,7 @@ def manage(k,action,v):
         raise
 if __name__=='__main__':
     try:
-        check(os.getuid()!=0,'Запускайте менеджер без sudo')
+        check(os.getuid()!=0,'Run the manager without sudo')
         domain='gui/'+str(os.getuid())
         for key in REPOS:
             (ROOT/key).mkdir(parents=True,exist_ok=True)
@@ -446,6 +446,6 @@ if __name__=='__main__':
         with (ROOT/'lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
             k,action,v=sys.argv[1:]
-            check(k in REPOS,'Некорректное ядро')
+            check(k in REPOS,'Invalid core')
             manage(k,action,v)
     except Exception as e:print(str(e) or type(e).__name__);sys.exit(1)

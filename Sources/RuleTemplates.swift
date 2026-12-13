@@ -21,7 +21,7 @@ struct RuleTemplates: View {
         let _ = interfaceLocale
         let choice = choices[selection.index]
         let source = folder?.appendingPathComponent(InterfaceLanguage.code + ".lproj/" + choice.0 + ".conf")
-        let fallback = folder?.appendingPathComponent(choice.0 + ".conf")
+        let fallback = folder?.appendingPathComponent("en.lproj/" + choice.0 + ".conf")
         let text = (source.flatMap { try? String(contentsOf: $0, encoding: .utf8) }) ?? fallback.flatMap { try? String(contentsOf: $0, encoding: .utf8) }
         VStack(alignment: .leading, spacing: 14) {
             Label("RULE-SET templates", systemImage: "square.grid.2x2").font(.title2.bold())

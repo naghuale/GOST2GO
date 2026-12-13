@@ -120,7 +120,7 @@ final class ControlModel: ObservableObject {
         }
     }
     @Published var busy = false
-    @Published var status = "Загрузка…"
+    @Published var status = "Loading…"
     @Published var appDraft:AppRuleDraft?
     @Published var applicationRules = UserDefaults.standard.dictionary(forKey:"routing.applicationRules") as? [String:String] ?? [:] {
         didSet { UserDefaults.standard.set(applicationRules,forKey:"routing.applicationRules") }
@@ -159,7 +159,7 @@ final class ControlModel: ObservableObject {
         }
         let msg=String(decoding:pipe.fileHandleForReading.readDataToEndOfFile(),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
         p.waitUntilExit()
-        if p.terminationStatus != 0 { throw NSError(domain:"GOST2GO",code:Int(p.terminationStatus),userInfo:[NSLocalizedDescriptionKey:msg.isEmpty ? "Операция завершилась ошибкой" : msg]) }
+        if p.terminationStatus != 0 { throw NSError(domain:"GOST2GO",code:Int(p.terminationStatus),userInfo:[NSLocalizedDescriptionKey:msg.isEmpty ? "Operation failed" : msg]) }
         return msg
     }
     @Published var configProfiles: [String] = []
@@ -257,11 +257,11 @@ final class ControlModel: ObservableObject {
         let address=target, pin=engines["sing-box"]?.pin ?? ""
         if key=="xray" { connection.begin(automatic ? "restart" : action) }
         busy=true
-        status="Выполняется…"
+        status="Working…"
         DispatchQueue.global(qos:.userInitiated).async { [self] in
             var sessionKey:String?
             var failed = false
-            var msg="Состояние обновлено"
+            var msg="Status refreshed"
             var states=[String:EngineState]()
             do {
                 if key == "vault" {
@@ -302,7 +302,7 @@ final class ControlModel: ObservableObject {
                     }
                 } else if !key.isEmpty {
                     msg=try invoke("/usr/bin/python3",["-I",script,key,automatic ? "recover" : action,version],input:secret)
-                    if msg.isEmpty {msg=key+" · готово"}
+                    if msg.isEmpty {msg=key+" · done"}
                 }
             } catch {failed=true; msg=asks && action != "preflight" ? "Transparent ASK startup failed" : error.localizedDescription}
             if let acceptBridge {
@@ -410,8 +410,8 @@ struct EngineCard: View {
                     HStack {
                         Text(v).monospaced()
                         Spacer()
-                        if v==state.pin {Label("Закреплена",systemImage:"pin.fill").foregroundStyle(.cyan)}
-                        else {Button("Закрепить"){model.command(key,"pin",v)}.disabled(model.tun)}
+                        if v==state.pin {Label("Pinned",systemImage:"pin.fill").foregroundStyle(.cyan)}
+                        else {Button("Pin"){model.command(key,"pin",v)}.disabled(model.tun)}
                     }
                 }
                 }
@@ -420,8 +420,8 @@ struct EngineCard: View {
                     Button("Download"){model.command(key,"download",form.text)}.buttonStyle(CyberButton())
                 }
                 HStack {
-                    Button(state.active ? "Остановить" : "Запустить"){model.command(key,state.active ? "stop":"start")}.disabled(state.pin.isEmpty || model.tun)
-                    Button("Откат "+state.previous){model.command(key,"rollback")}.disabled(state.previous.isEmpty || model.tun)
+                    Button(uiText(state.active ? "Stop" : "Start")){model.command(key,state.active ? "stop":"start")}.disabled(state.pin.isEmpty || model.tun)
+                    Button(uiText("Roll back ")+state.previous){model.command(key,"rollback")}.disabled(state.previous.isEmpty || model.tun)
                     Button("JSON"){NSWorkspace.shared.activateFileViewerSelecting([model.home.appendingPathComponent(key+".json")])}
                 }.buttonStyle(CyberButton())
             }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
@@ -497,34 +497,34 @@ struct OrbitalSettings: View {
                         } else {
                         Text("TUN / Selective routes").font(.title2.bold())
                 HStack {
-                    Picker("Создать",selection:$model.tunName) {
-                        Text("Авто").tag("auto")
+                    Picker("Create",selection:$model.tunName) {
+                        Text("Auto").tag("auto")
                         ForEach(model.free,id: \.self){Text($0).tag($0)}
                     }
-                    Picker("Второй выход",selection:$model.other) {
-                        Text("Не используется").tag("")
+                    Picker("Secondary exit",selection:$model.other) {
+                        Text("Not used").tag("")
                         ForEach(model.existing,id: \.self){Text($0).tag($0)}
                     }
                 }.disabled(model.tun)
                 if !model.other.isEmpty {
                     HStack {
-                        TextField("Имя процесса, например Safari",text:$model.appName).nexusInput()
-                        Toggle("Этот процесс через Xray, остальные через второй TUN",isOn:$model.inverse)
+                        TextField("Process name, e.g. Safari",text:$model.appName).nexusInput()
+                        Toggle("Route this process via Xray and others via the second TUN",isOn:$model.inverse)
                     }.disabled(model.tun)
-                    Text("По умолчанию выбранный процесс идёт через второй TUN, остальные через Xray. Только для указанных IP и попавших в GOST2GO пакетов. Неопознанные процессы относятся к остальным.").foregroundStyle(.orange)
+                    Text("By default this process uses the second TUN and others use Xray. This applies only to captured packets for the selected IPs. Unknown processes follow the other apps.").foregroundStyle(.orange)
                 }
-                Text("Отдельный процесс sing-box → Xray. Использует закреплённую версию 1.14.8 или 1.14.9. Служба остаётся после закрытия окна до остановки или перезагрузки Mac.")
+                Text("A separate sing-box process forwards to Xray using pinned version 1.14.8 or 1.14.9. The service runs after the window closes until stopped or the Mac restarts.")
                 HStack {
-                    TextField("IPv4 / IPv6 через запятую",text:$model.target).nexusInput().frame(minWidth:250).disabled(model.tun)
-                    Button("Запустить TUN…"){model.command("tun","start")}.disabled(model.target.isEmpty || model.tun || model.engines["xray"]?.active != true || model.engines["sing-box"]?.pin.isEmpty != false)
-                    Button("Остановить TUN…"){model.command("tun","stop")}
-                    Text(model.tun ? "Служба загружена":"Не обнаружена").foregroundStyle(.secondary)
+                    TextField("IPv4 / IPv6 separated by commas",text:$model.target).nexusInput().frame(minWidth:250).disabled(model.tun)
+                    Button("Start TUN…"){model.command("tun","start")}.disabled(model.target.isEmpty || model.tun || model.engines["xray"]?.active != true || model.engines["sing-box"]?.pin.isEmpty != false)
+                    Button("Stop TUN…"){model.command("tun","stop")}
+                    Text(uiText(model.tun ? "Service loaded":"Not detected")).foregroundStyle(.secondary)
                 }
                     }
                     }
                 }.frame(maxWidth: 780, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading).disabled(model.busy)
             }
-            Text(model.status).font(.caption).textSelection(.enabled)
+            Text(uiText(model.status)).font(.caption).textSelection(.enabled)
         }.padding(24).onAppear { model.command() }
     }
 }

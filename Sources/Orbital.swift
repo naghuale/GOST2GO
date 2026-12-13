@@ -25,7 +25,6 @@ extension View {
 final class OrbitState: ObservableObject {
     @Published var selected = ""
     @Published var hovered = ""
-    @Published var angle = 0.0
     @Published var activeDetails: ProfileDetails?
     @Published var details: ProfileDetails?
     @Published var inspector: ProfileDetails?
@@ -38,8 +37,30 @@ final class OrbitState: ObservableObject {
     @Published var confirmingTransfer = false
     @Published var restoring = false
     @Published var inspectingVault = false
-    var lastTick: Date? = nil
 }
+private final class OrbitTime: ObservableObject {
+    var anchor = Date()
+    @Published var elapsed = 0.0
+}
+
+private struct OrbitMotion<Content: View>: View {
+    let paused: Bool
+    let content: (Double) -> Content
+    @StateObject private var clock = OrbitTime()
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0/24, paused: paused)) { tick in
+            let seconds = clock.elapsed + (paused ? 0 : max(0,tick.date.timeIntervalSince(clock.anchor)))
+            content((seconds * 0.16).truncatingRemainder(dividingBy: 2 * .pi))
+        }
+        .onChange(of:paused) { _, value in
+            let now = Date()
+            if value { clock.elapsed += max(0,now.timeIntervalSince(clock.anchor)) }
+            clock.anchor = now
+        }
+    }
+}
+
 struct ProfilesView: View {
     @Environment(\.diagnose) private var diagnose
     @ObservedObject var model: ControlModel
@@ -49,7 +70,13 @@ struct ProfilesView: View {
     @AppStorage("ui.profiles.list") private var list = false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
-    private let ticker = Timer.publish(every: 1.0/24, on: .main, in: .common).autoconnect()
+    private var orbitPause: String? {
+        if reduced { return "Motion reduced" }
+        if phase != .active { return "Window inactive" }
+        if checks.running { return "Testing…" }
+        if orbit.inspector != nil { return "Paused" }
+        return orbit.hovered.isEmpty ? nil : "Paused on hover"
+    }
     private var locked: Bool { checks.running || model.busy || model.tun || model.engines["xray"]?.active != false }
     private var protected: Bool { model.protectedProfiles.contains(chosen) }
     private var visible: [String] { groups.visible(model.profiles) }
@@ -88,7 +115,16 @@ struct ProfilesView: View {
                     }
                 }.frame(maxHeight: .infinity)
             } else {
-                GeometryReader { geo in orbitStage(size:geo.size) }
+                GeometryReader { geo in
+                    OrbitMotion(paused:orbitPause != nil) { rotation in
+                        orbitStage(size:geo.size,rotation:rotation)
+                    }
+                    .overlay(alignment:.topTrailing) {
+                        if let reason = orbitPause {
+                            CyberBadge(reason,.paused).padding(6).allowsHitTesting(false)
+                        }
+                    }
+                }
             }
             selectedProfileCard
             Text(uiText(model.status)).font(.caption).textSelection(.enabled)
@@ -108,10 +144,6 @@ struct ProfilesView: View {
                 else { orbit.inspector = ProfileDetails.load(home: model.home, host: host) }
             default: model.command()
             }
-        }.onReceive(ticker) { now in
-            let delta = min(0.1, max(0, now.timeIntervalSince(orbit.lastTick ?? now)))
-            orbit.lastTick = now
-            if !reduced && phase == .active && !checks.running && orbit.inspector == nil && orbit.hovered.isEmpty && !list && visible.count <= 8 { orbit.angle = (orbit.angle + delta*0.16).truncatingRemainder(dividingBy: 2*Double.pi) }
         }
         .task(id: model.busy ? "" : model.activeHost) {
             let name = model.activeHost, home = model.home
@@ -215,7 +247,7 @@ struct ProfilesView: View {
             }.padding(24).frame(width: 440).background(NexusTheme.canvas)
         }
     }
-    private func orbitStage(size: CGSize) -> some View {
+    private func orbitStage(size: CGSize, rotation: Double) -> some View {
         let width = size.width
         let height = size.height
         let compact = height < 350
@@ -227,15 +259,15 @@ struct ProfilesView: View {
                                center: .center, startRadius: 10, endRadius: max(width, height) * 0.65))
             ForEach(0..<3) { index in orbitRing(index: index, rx: rx, ry: ry) }
             ForEach(Array(visible.enumerated()), id: \.element) { index, host in
-                orbitLink(index: index, host: host, width: width, height: height, rx: rx, ry: ry)
+                orbitLink(rotation: rotation, index: index, host: host, width: width, height: height, rx: rx, ry: ry)
             }
             ForEach(Array(visible.enumerated()), id: \.element) { index, host in
-                orbitPlanet(index: index, host: host, width: width, height: height, rx: rx, ry: ry, compact: compact)
+                orbitPlanet(rotation: rotation, index: index, host: host, width: width, height: height, rx: rx, ry: ry, compact: compact)
             }
             if visible.contains(model.activeHost) {
                 activeBadge
                 if let data = orbit.activeDetails, data.id == model.activeHost {
-                    PropertyOrbit(profile: data, angle: orbit.angle, compact: compact, radius: min(rx * 0.51, compact ? 106 : 140))
+                    PropertyOrbit(profile: data, angle: rotation, compact: compact, radius: min(rx * 0.51, compact ? 106 : 140))
                 }
             }
             if model.activeHost.isEmpty { Text("No active profile").foregroundStyle(.secondary) }
@@ -264,20 +296,20 @@ struct ProfilesView: View {
             .rotationEffect(.degrees(Double(index - 1) * 8))
     }
 
-    private func orbitPoint(index: Int, host: String, width: CGFloat, height: CGFloat,
+    private func orbitPoint(rotation: Double, index: Int, host: String, width: CGFloat, height: CGFloat,
                             rx: CGFloat, ry: CGFloat) -> (Bool, CGPoint) {
         let central = host == model.activeHost
         let count = max(1, visible.count)
         let phase = Double(index) * Double.pi * 2.0 / Double(count)
-        let angle = orbit.angle + phase
+        let angle = rotation + phase
         let x = central ? width / 2 : width / 2 + rx * CGFloat(cos(angle))
         let y = central ? height / 2 : height / 2 + ry * CGFloat(sin(angle))
         return (central, CGPoint(x: x, y: y))
     }
 
-    private func orbitLink(index: Int, host: String, width: CGFloat, height: CGFloat,
+    private func orbitLink(rotation: Double, index: Int, host: String, width: CGFloat, height: CGFloat,
                            rx: CGFloat, ry: CGFloat) -> some View {
-        let (central, point) = orbitPoint(index: index, host: host, width: width, height: height, rx: rx, ry: ry)
+        let (central, point) = orbitPoint(rotation: rotation, index: index, host: host, width: width, height: height, rx: rx, ry: ry)
         var path = Path()
         path.move(to: CGPoint(x: width / 2, y: height / 2))
         path.addLine(to: point)
@@ -293,9 +325,9 @@ struct ProfilesView: View {
         }.allowsHitTesting(false)
     }
 
-    private func orbitPlanet(index: Int, host: String, width: CGFloat, height: CGFloat,
+    private func orbitPlanet(rotation: Double, index: Int, host: String, width: CGFloat, height: CGFloat,
                              rx: CGFloat, ry: CGFloat, compact: Bool) -> some View {
-        let (central, point) = orbitPoint(index: index, host: host, width: width, height: height, rx: rx, ry: ry)
+        let (central, point) = orbitPoint(rotation: rotation, index: index, host: host, width: width, height: height, rx: rx, ry: ry)
         let upper = !central && point.y < height * 0.35
         return planet(host, central: central, compact: compact, upper: upper)
             .position(point)
@@ -440,7 +472,7 @@ struct ProfilesView: View {
                 .help("Paste URI, JSON or QR image")
                 .disabled(locked || model.systemProxy.checking).neonEdge()
             Button { model.openProfileImage() } label: {
-                Label("QR…", systemImage: "qrcode.viewfinder")
+                Label("File…", systemImage: "qrcode.viewfinder")
             }.disabled(locked || model.systemProxy.checking)
                 .help("Import QR, JSON or TXT")
             Button("Review", action: reviewInput)

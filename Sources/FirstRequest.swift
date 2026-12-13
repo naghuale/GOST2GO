@@ -162,7 +162,7 @@ struct AskRequest:Identifiable {
         panel?.orderOut(nil)
         panel=nil
         guard let request=waiting.first else { return }
-        let host=NSHostingView(rootView:LiveAskCard(gate:self,request:request))
+        let host=NSHostingView(rootView:LiveAskCard(gate:self,request:request).environment(\.locale,InterfaceLanguage.locale))
         let window=NSPanel(contentRect:NSRect(origin:.zero,size:host.fittingSize),
                            styleMask:[.nonactivatingPanel,.fullSizeContentView,.titled],backing:.buffered,defer:false)
         window.titleVisibility = .hidden
