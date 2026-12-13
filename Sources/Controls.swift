@@ -533,78 +533,90 @@ struct OrbitalSettings: View {
 struct FullTunPanel: View {
     @EnvironmentObject private var gate:FirstRequest
     @ObservedObject var model: ControlModel
+    @ViewBuilder private var tunHeader: some View {
+        HStack(spacing:16) {
+            Image(systemName:"network").font(.system(size:36))
+                .foregroundStyle(NexusTheme.accent).shadow(color:NexusTheme.accent.opacity(0.55),radius:8)
+            VStack(alignment:.leading) {
+                Text("Full TUN · Beta").font(.title2.bold())
+                Text(verbatim:"sing-box   →   Xray   ·   SOCKS5").font(NexusTheme.metric)
+            }
+            Spacer()
+            Text(uiText(model.tun ? "Service loaded":"Not detected")).foregroundStyle(.secondary)
+        }
+        HStack {
+            ForEach(["IPv4","IPv6","TCP","UDP"],id:\.self) { item in
+                Text(verbatim:item).font(NexusTheme.metric).frame(maxWidth:.infinity).padding(8)
+                    .background(NexusTheme.accent.opacity(0.08),in:RoundedRectangle(cornerRadius:8))
+            }
+        }.foregroundStyle(NexusTheme.accent)
+        if !model.requestGuard && !model.guardPending {
+        Label("Bypass · LAN, loopback, link-local and server IP",systemImage:"arrow.triangle.branch").foregroundStyle(NexusTheme.signal)
+        }
+    }
+
+    @ViewBuilder private var routingSummary: some View {
+        HStack {
+            Label("Next Full TUN start",systemImage:"app")
+            Spacer()
+            Text(verbatim:"PROXY ×\(model.applicationRules.values.filter{$0=="PROXY"}.count)   DIRECT ×\(model.applicationRules.values.filter{$0=="DIRECT"}.count)   REJECT ×\(model.applicationRules.values.filter{$0=="REJECT"}.count)").font(NexusTheme.metric)
+        }
+        if model.applicationRules.values.contains("ASK") || gate.transparent {
+            Label("Transparent ASK · Full TUN",systemImage:"shield.lefthalf.filled").foregroundStyle(NexusTheme.accent)
+            Text("TCP waits for a decision. ASK drops UDP and QUIC. Unknown processes are blocked. Keep GOST2GO open.")
+            if gate.ready && !gate.transparent {
+                Button("Stop manual ASK first"){ gate.stop() }
+            } else if gate.transparent && gate.ready {
+                Text("ASK listener ready").foregroundStyle(NexusTheme.signal)
+            } else if model.tun {
+                Text("ASK unavailable · stop Full TUN").foregroundStyle(.orange)
+            }
+            if gate.failed { Text("Transparent ASK startup failed").foregroundStyle(.orange) }
+        }
+        if model.requestGuard && model.applicationRules.values.contains("DIRECT") {
+            Text("Remove DIRECT rules before enabling Kill Switch").foregroundStyle(.orange)
+        }
+        if let plan = model.fallback, plan.guarded {
+            Label(plan.primary + " ⇄ " + (plan.backup ?? "—"),systemImage:"shield.lefthalf.filled")
+                .foregroundStyle(NexusTheme.accent).textSelection(.enabled)
+            Text("Two distinct public IPs required. Both service ports remain reachable until TUN stops.")
+                .foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+        } else {
+            Label("Start Xray with one public server IP, UDP and default routing. Restore System Proxy first.",systemImage:"shield")
+        }
+    }
+
+    @ViewBuilder private var guardPanel: some View {
+        VStack(alignment:.leading,spacing:10) {
+            if !model.guardPending {
+                Toggle(isOn:$model.requestGuard) {
+                    Label("Kill Switch · experimental",systemImage:model.requestGuard ? "shield.lefthalf.filled" : "shield")
+                        .foregroundStyle(NexusTheme.accent)
+                }.toggleStyle(.switch).tint(NexusTheme.signal).disabled(model.tun)
+            }
+            if model.requestGuard || model.guardPending {
+                Text("Blocks new TCP/UDP outside TUN, including LAN and local DNS. Loopback and the server port stay open. Existing PF states may bypass filtering.")
+                    .foregroundStyle(.orange)
+            } else {
+                Text("Without Kill Switch, DNS and traffic can bypass TUN after a failure.").foregroundStyle(.secondary)
+            }
+            if model.guardPending {
+                Button("Verify PF…"){ model.command("tun","inspect") }
+            }
+            Button("Emergency recovery…"){ model.confirmRecovery=true }
+                .alert("Stop TUN and release the network lock?",isPresented:$model.confirmRecovery) {
+                    Button("Recover network",role:.destructive){ model.command("tun","recover") }
+                    Button("Cancel",role:.cancel){}
+                } message: { Text("Direct traffic and DNS may resume immediately.") }
+        }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
+            .background(NexusTheme.accent.opacity(0.055),in:RoundedRectangle(cornerRadius:10))
+    }
+
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
-            HStack(spacing:16) {
-                Image(systemName:"network").font(.system(size:36))
-                    .foregroundStyle(NexusTheme.accent).shadow(color:NexusTheme.accent.opacity(0.55),radius:8)
-                VStack(alignment:.leading) {
-                    Text("Full TUN · Beta").font(.title2.bold())
-                    Text(verbatim:"sing-box   →   Xray   ·   SOCKS5").font(NexusTheme.metric)
-                }
-                Spacer()
-                Text(uiText(model.tun ? "Service loaded":"Not detected")).foregroundStyle(.secondary)
-            }
-            HStack {
-                ForEach(["IPv4","IPv6","TCP","UDP"],id:\.self) { item in
-                    Text(verbatim:item).font(NexusTheme.metric).frame(maxWidth:.infinity).padding(8)
-                        .background(NexusTheme.accent.opacity(0.08),in:RoundedRectangle(cornerRadius:8))
-                }
-            }.foregroundStyle(NexusTheme.accent)
-            if !model.requestGuard && !model.guardPending {
-            Label("Bypass · LAN, loopback, link-local and server IP",systemImage:"arrow.triangle.branch").foregroundStyle(NexusTheme.signal)
-            }
-            HStack {
-                Label("Next Full TUN start",systemImage:"app")
-                Spacer()
-                Text(verbatim:"PROXY ×\(model.applicationRules.values.filter{$0=="PROXY"}.count)   DIRECT ×\(model.applicationRules.values.filter{$0=="DIRECT"}.count)   REJECT ×\(model.applicationRules.values.filter{$0=="REJECT"}.count)").font(NexusTheme.metric)
-            }
-            if model.applicationRules.values.contains("ASK") || gate.transparent {
-                Label("Transparent ASK · Full TUN",systemImage:"shield.lefthalf.filled").foregroundStyle(NexusTheme.accent)
-                Text("TCP waits for a decision. ASK drops UDP and QUIC. Unknown processes are blocked. Keep GOST2GO open.")
-                if gate.ready && !gate.transparent {
-                    Button("Stop manual ASK first"){ gate.stop() }
-                } else if gate.transparent && gate.ready {
-                    Text("ASK listener ready").foregroundStyle(NexusTheme.signal)
-                } else if model.tun {
-                    Text("ASK unavailable · stop Full TUN").foregroundStyle(.orange)
-                }
-                if gate.failed { Text("Transparent ASK startup failed").foregroundStyle(.orange) }
-            }
-            if model.requestGuard && model.applicationRules.values.contains("DIRECT") {
-                Text("Remove DIRECT rules before enabling Kill Switch").foregroundStyle(.orange)
-            }
-            if let plan = model.fallback, plan.guarded {
-                Label(plan.primary + " ⇄ " + (plan.backup ?? "—"),systemImage:"shield.lefthalf.filled")
-                    .foregroundStyle(NexusTheme.accent).textSelection(.enabled)
-                Text("Two distinct public IPs required. Both service ports remain reachable until TUN stops.")
-                    .foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
-            } else {
-                Label("Start Xray with one public server IP, UDP and default routing. Restore System Proxy first.",systemImage:"shield")
-            }
-            VStack(alignment:.leading,spacing:10) {
-                if !model.guardPending {
-                    Toggle(isOn:$model.requestGuard) {
-                        Label("Kill Switch · experimental",systemImage:model.requestGuard ? "shield.lefthalf.filled" : "shield")
-                            .foregroundStyle(NexusTheme.accent)
-                    }.toggleStyle(.switch).tint(NexusTheme.signal).disabled(model.tun)
-                }
-                if model.requestGuard || model.guardPending {
-                    Text("Blocks new TCP/UDP outside TUN, including LAN and local DNS. Loopback and the server port stay open. Existing PF states may bypass filtering.")
-                        .foregroundStyle(.orange)
-                } else {
-                    Text("Without Kill Switch, DNS and traffic can bypass TUN after a failure.").foregroundStyle(.secondary)
-                }
-                if model.guardPending {
-                    Button("Verify PF…"){ model.command("tun","inspect") }
-                }
-                Button("Emergency recovery…"){ model.confirmRecovery=true }
-                    .alert("Stop TUN and release the network lock?",isPresented:$model.confirmRecovery) {
-                        Button("Recover network",role:.destructive){ model.command("tun","recover") }
-                        Button("Cancel",role:.cancel){}
-                    } message: { Text("Direct traffic and DNS may resume immediately.") }
-            }.padding(12).frame(maxWidth:.infinity,alignment:.leading)
-                .background(NexusTheme.accent.opacity(0.055),in:RoundedRectangle(cornerRadius:10))
+            tunHeader
+            routingSummary
+            guardPanel
             Divider()
             HStack {
                 Button("Check locally"){ model.command("tun","preflight") }.disabled(model.tun)
