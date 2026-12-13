@@ -21,6 +21,7 @@ class Load:
         self.auxiliary=[]
         self.slow=b'A'
         self.dns=collections.Counter()
+        self.automatic_dns=collections.Counter()
         self.stun=collections.Counter()
         self.uploads=collections.Counter()
         self.count=collections.Counter()
@@ -75,9 +76,10 @@ class Load:
         if self.auxiliary:
             from smart_load import dns
             for ip in targets:
-                t=threading.Thread(target=dns,args=(self,ip),daemon=True)
-                self.threads.append(t)
-                t.start()
+                for isolated in (True,False):
+                    t=threading.Thread(target=dns,args=(self,ip,isolated),daemon=True)
+                    self.threads.append(t)
+                    t.start()
         for ip in targets*2:
             t=threading.Thread(target=self.worker,args=(ip,),daemon=True)
             self.threads.append(t)
@@ -106,6 +108,9 @@ class Load:
             server.shutdown()
             server.server_close()
         if self.auxiliary:
+            print('DNS automatic control',dict(self.automatic_dns))
+            assert all(self.automatic_dns[tag,ip]>0 for tag in (b'A',b'B') for ip in targets)
+            assert not any(key==b'corrupt' for key,ip in self.automatic_dns)
             print('DNS totals',dict(self.dns),'STUN',dict(self.stun),'uploads',dict(self.uploads))
             assert not any(key==b'corrupt' for key,ip in self.dns)
             assert all(self.uploads[tag]==2 and self.stun[tag]>=20 for tag in (b'A',b'B'))

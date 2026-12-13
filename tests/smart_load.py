@@ -49,17 +49,23 @@ def attach(load,tag,match):
                     override_address='127.0.0.1',override_port=service.server_address[1])
     return [rule(['127.0.0.1/32'],24444,web),rule(['127.0.0.1/32'],3478,udp),rule(match,53,udp)]
 
-def dns(load,ip):
+def dns(load,ip,isolated):
+    counter=load.dns if isolated else load.automatic_dns
+    port=31000 if ':' in ip else 26000
     family=socket.AF_INET6 if ':' in ip else socket.AF_INET
     while not load.stopped.wait(.25):
         q=os.urandom(2)+bytes.fromhex('01000001000000000000')+b'\x04leak\x04test\0\0'+bytes([28 if ':' in ip else 1])+b'\0\1'
-        try:
-            with socket.socket(family,socket.SOCK_DGRAM) as sock:
+        port+=1
+        with socket.socket(family,socket.SOCK_DGRAM) as sock:
+            if isolated:
+                sock.bind(('::' if ':' in ip else '0.0.0.0',port))
+            try:
                 sock.settimeout(1)
                 sock.connect((ip,53))
                 sock.send(q)
                 reply=sock.recv(512)
-            key=reply[-1:] if reply[:2]==q[:2] and reply[12:len(q)]==q[12:] and reply[-1:] in (b'A',b'B') else b'corrupt'
-        except OSError:
-            key=b'failed'
-        with load.lock: load.dns[key,ip]+=1
+                key=reply[-1:] if reply[:2]==q[:2] and reply[12:len(q)]==q[12:] and reply[-1:] in (b'A',b'B') else b'corrupt'
+            except OSError:
+                key=b'failed'
+                print('DNS miss',ip,'isolated' if isolated else 'automatic',sock.getsockname()[1])
+        with load.lock: counter[key,ip]+=1
