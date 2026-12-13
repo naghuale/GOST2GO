@@ -15,8 +15,13 @@ DRAIN_SECONDS=.2
 
 async def copy_stream(source,destination,backend,direction):
     while True:
-        chunk=await source.read(65536)
+        try:
+            chunk=await source.read(65536)
+        except ConnectionError:
+            if backend and direction=='rx': backend.remote_close()
+            raise
         if not chunk:
+            if backend and direction=='rx': backend.remote_close()
             destination.write_eof()
             return
         if backend: backend.bytes[direction]+=len(chunk)

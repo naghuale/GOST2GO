@@ -111,7 +111,7 @@ extension ControlModel {
             if sample?.session != rates.last?.session { timingHistory.removeAll(); invalidateProbe() }
             let smart = model.fallback?.smart == true
             let changing = smart && (model.connection.phase == .reconnecting || !model.smartProgress.isEmpty)
-            if smart && (previousGeneration != model.connection.generation ||
+            if smart && (changing || previousGeneration != model.connection.generation ||
                          (sample != nil && sample?.session != rates.last?.session)) {
                 burstEnd = clock.now.advanced(by:.seconds(2))
             }

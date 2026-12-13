@@ -1,4 +1,5 @@
 """Guarded TCP. The replaceable controller never owns established sockets."""
+from collections import deque
 import asyncio, hashlib, json, os, resource, secrets, socket, subprocess, sys, time
 from pathlib import Path
 if __name__ == '__main__':
@@ -94,7 +95,17 @@ class Handoff:
         self.exits={}
         self.leases={}
         self.bytes=dict(rx=0,tx=0)
+        self.closed=deque(maxlen=12)
+        self.burst=0.0
         self.monitor=asyncio.create_task(self.watch())
+
+    def remote_close(self):
+        # A burst is only a reason to check health, never a routing decision.
+        now=time.monotonic()
+        self.closed.append(now)
+        if len(self.closed)==self.closed.maxlen and now-self.closed[0]<=1:
+            self.burst=time.time()
+            self.closed.clear()
 
     async def watch(self):
         delay=.05
@@ -110,7 +121,7 @@ class Handoff:
                 continue
             delay=.05
             try:
-                engine.save(STATS,dict(self.bytes,pid=os.getpid(),stamp=time.time()))
+                engine.save(STATS,dict(self.bytes,pid=os.getpid(),stamp=time.time(),burst=self.burst))
             except OSError:
                 pass
             for key,exit in list(self.exits.items()):

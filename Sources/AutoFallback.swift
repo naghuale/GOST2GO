@@ -33,6 +33,33 @@ struct FallbackPlan: Equatable {
             }
     }
 
+    private struct RelayPulse: Decodable { let burst: Double }
+
+    @MainActor private func waitForHealth(_ home: URL, retry: Bool, earliest: ContinuousClock.Instant) async throws {
+        guard smart && guarded else {
+            try await Task.sleep(for:.seconds(retry ? 5 : 30))
+            return
+        }
+        if retry {
+            try await Task.sleep(for:.seconds(1))
+            return
+        }
+        let stats = home.appendingPathComponent("handoff-stats.json")
+        let start = Date().timeIntervalSince1970
+        let deadline = ContinuousClock.now.advanced(by:.seconds(30))
+        while ContinuousClock.now < deadline {
+            try await Task.sleep(for:.seconds(1))
+            let burst = await Task.detached(priority:.utility) {
+                try? JSONDecoder().decode(RelayPulse.self, from:Data(contentsOf:stats)).burst
+            }.value
+            if let burst, burst >= start, burst <= Date().timeIntervalSince1970,
+               Date().timeIntervalSince1970 - burst < 3 {
+                try await Task.sleep(until:min(earliest,deadline),clock:.continuous)
+                return
+            }
+        }
+    }
+
     // Keep health checks independent of the longer performance pass.
     @MainActor func compare(_ model:ControlModel, _ network:RecoveryNetwork, _ graph:GraphState) async {
         guard smart, guarded, hosts.count == 2 else { return }
@@ -80,14 +107,16 @@ struct FallbackPlan: Equatable {
         let revision = network.revision
         guard let script = Bundle.main.path(forResource:"telemetry",ofType:"py") else { return }
         var misses = 0
+        var earliest = ContinuousClock.now
         var recovered = 0
         while !Task.isCancelled {
-            do { try await Task.sleep(for:.seconds(misses == 0 ? 30 : 5)) } catch { return }
+            do { try await waitForHealth(model.home, retry:misses > 0, earliest:earliest) } catch { return }
             guard valid(model,network,revision) else { misses = 0; recovered = 0; continue }
             let result = await Task.detached(priority:.utility) {
                 try? model.invoke("/usr/bin/python3",["-I","-B",script,"health"])
             }.value
             guard valid(model,network,revision) else { continue }
+            earliest = ContinuousClock.now.advanced(by:.seconds(10))
             misses = result == "failed" ? misses + 1 : 0
             let returning = !smart && model.activeHost != primary && result == "healthy"
             if !returning { recovered = 0 }
