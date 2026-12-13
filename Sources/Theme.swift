@@ -114,7 +114,7 @@ struct WorkspaceShell: View {
             if old && !loaded && firstRequest.transparent { firstRequest.stop() }
         }
         .onDisappear { meter.stop() }
-        .task(id: controls.connection.generation) {
+        .task(id: controls.telemetryKey) {
             await meter.poll(controls, enabled: controls.engines["xray"]?.active == true)
         }
     }

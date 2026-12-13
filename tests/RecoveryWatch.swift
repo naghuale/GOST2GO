@@ -6,7 +6,7 @@ private struct LabScope: View {
     @ObservedObject var meter: Telemetry
     var body: some View {
         SignalScope(samples:meter.rates.history)
-            .task(id:model.connection.generation) {
+            .task(id:model.telemetryKey) {
                 await meter.poll(model,enabled:model.engines["xray"]?.active == true)
             }
     }
@@ -72,6 +72,8 @@ private struct LabScope: View {
         var ready = false
         var backupPID:Int?
         var prior:UInt64?
+        var lastValid: (session:String, time:Double)?
+        var gaps = [Double]()
         var sessions = [String]()
         var traffic = Set<String>()
         let start = ProcessInfo.processInfo.systemUptime
@@ -90,6 +92,13 @@ private struct LabScope: View {
                     sessions.append(reading.session)
                 }
                 let rate = meter.rates.current
+                if let rate, smart {
+                    if let previous = lastValid, previous.session != reading.session {
+                        gaps.append(rate.recorded - previous.time)
+                        print("SMART RX/TX interval",gaps.last!)
+                    }
+                    lastValid = (reading.session, rate.recorded)
+                }
                 if let rate, rate.rx > 1024 && rate.tx > 1024 { traffic.insert(reading.session) }
                 print("RATE",Int(ProcessInfo.processInfo.systemUptime-start),sessions.count,
                       Int(rate?.rx ?? -1),Int(rate?.tx ?? -1),meter.rates.history.count)
@@ -110,7 +119,7 @@ private struct LabScope: View {
                 if integrated {
                     guard traffic.count >= 3 else { continue }
                     precondition(sessions.count == 3 && m.tun && m.guardPending)
-                    if smart { precondition(measured == 4) }
+                    if smart { precondition(measured == 4 && gaps.count == 2 && gaps.allSatisfy { $0 > 0 && $0 < 2.5 }) }
                     print("PASS three RX/TX sessions and preserved chart history")
                 }
                 print("PASS ConnectionWatch new healthy PID, attempts",m.recovery.attempts)

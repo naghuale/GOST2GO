@@ -10,6 +10,16 @@ private struct ProbeResult: Decodable {
     let viaChain: Bool?
 }
 
+extension ControlModel {
+    // A guarded switch changes the engine PID, but keeps the same observation task.
+    var telemetryKey: String {
+        if let plan = fallback, plan.smart, engines["xray"]?.active == true {
+            return "smart/" + plan.id.uuidString
+        }
+        return connection.generation.uuidString
+    }
+}
+
 @MainActor final class Telemetry: ObservableObject {
     @Published private(set) var rates = Rates()
     @Published private(set) var result = "HTTPS —"
@@ -83,9 +93,11 @@ private struct ProbeResult: Decodable {
         stop(keepHistory:enabled || model.fallback != nil)
         let id = generation
         defer { if generation == id { stop(keepHistory:true) } }
+        let clock = ContinuousClock()
+        var burstEnd = clock.now
+        var previousGeneration = model.connection.generation
         while enabled && !Task.isCancelled && generation == id {
-            let clock = ContinuousClock()
-            let next = clock.now.advanced(by:.seconds(2))
+            let started = clock.now
             let watchdog = Task { [weak self] in
                 do { try await Task.sleep(for:.seconds(4)) } catch { return }
                 guard let self, !Task.isCancelled, self.generation == id else { return }
@@ -97,15 +109,24 @@ private struct ProbeResult: Decodable {
             guard !Task.isCancelled, generation == id else { return }
             let sample = data.flatMap { try? JSONDecoder().decode(Reading.self, from: $0) }
             if sample?.session != rates.last?.session { timingHistory.removeAll(); invalidateProbe() }
+            let smart = model.fallback?.smart == true
+            let changing = smart && (model.connection.phase == .reconnecting || !model.smartProgress.isEmpty)
+            if smart && (previousGeneration != model.connection.generation ||
+                         (sample != nil && sample?.session != rates.last?.session)) {
+                burstEnd = clock.now.advanced(by:.seconds(2))
+            }
+            previousGeneration = model.connection.generation
             rates.record(sample)
             let state: FlowState
-            if sample == nil { state = .failed }
+            if sample == nil { state = changing ? .waiting : .failed }
             else if let speed = rates.current { state = speed.rx + speed.tx > 0 ? .active : .idle }
             else { state = .waiting }
             if state != flow { flow = state }
             retarget()
             // Never overlap subprocesses or replay missed ticks after wake.
-            try? await clock.sleep(until:max(next,clock.now.advanced(by:.milliseconds(200))))
+            let fast = smart && (changing || clock.now < burstEnd)
+            let next = started.advanced(by:fast ? .milliseconds(350) : .seconds(2))
+            try? await clock.sleep(until:max(next,clock.now.advanced(by:.milliseconds(150))))
         }
     }
 
