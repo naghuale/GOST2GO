@@ -6,8 +6,8 @@
 <key>CFBundleIdentifier</key><string>local.gost2go.client</string>
 <key>CFBundleName</key><string>GOST2GO</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>96</string>
-<key>CFBundleShortVersionString</key><string>0.5.0-beta.1.6</string>
+<key>CFBundleVersion</key><string>97</string>
+<key>CFBundleShortVersionString</key><string>0.5.0-beta.1.7</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleDisplayName</key><string>GOST2GO</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

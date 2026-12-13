@@ -917,3 +917,5 @@
 "File…" = "Файл…";
 "RX/TX samples every 2 s. Log pause only affects the event list." = "Замеры RX и TX каждые 2 с. Пауза журнала останавливает только список событий.";
 "Paused on hover" = "Пауза при наведении";
+"Xray SOCKS · Session total" = "Xray SOCKS · За сеанс";
+"Last 2 minutes · minimum scale 1 KiB/s · includes local SOCKS checks" = "Последние 2 минуты · шкала от 1 КиБ/с · включая локальные проверки SOCKS";

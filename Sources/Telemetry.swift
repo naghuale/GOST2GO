@@ -154,7 +154,7 @@ private struct ProbeResult: Decodable {
 
     var totals: String {
         guard let s = rates.last else { return "Xray SOCKS · Stats unavailable" }
-        return "Xray SOCKS · RX \(format(Double(s.rx))) · TX \(format(Double(s.tx)))"
+        return uiText("Xray SOCKS · Session total") + " · RX \(format(Double(s.rx))) · TX \(format(Double(s.tx)))"
     }
 }
 
@@ -171,7 +171,7 @@ struct RateHistory: View {
             SignalScope(samples:samples).frame(height:34)
             Text("↓ RX").foregroundStyle(.cyan)
             Text("↑ TX").foregroundStyle(.mint)
-        }.help("Last 60 speed samples · shared relative scale")
+        }.help("Last 2 minutes · minimum scale 1 KiB/s · includes local SOCKS checks")
     }
 }
 

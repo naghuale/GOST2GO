@@ -11,7 +11,11 @@ struct Reading: Decodable {
 }
 
 struct Speed {
-    let recorded = Date()
+    static let window = 120.0
+    let recorded: Double
+    func position(at time: Double) -> Double {
+        1 - max(0,time-recorded) / Self.window
+    }
     let rx, tx: Double
 }
 
@@ -29,8 +33,12 @@ struct Rates {
             return
         }
         let seconds = Double(b.time - a.time) / 1e9
-        history.append(Speed(rx: Double(b.rx - a.rx) / seconds,
+        history.append(Speed(recorded: Double(b.time) / 1e9, rx: Double(b.rx - a.rx) / seconds,
                              tx: Double(b.tx - a.tx) / seconds))
-        if history.count > 60 { history.removeFirst() }
+        // Retain the point immediately left of the visible window for clipping.
+        let cutoff = Double(b.time) / 1e9 - Speed.window
+        while history.count > 2 && (history[1].recorded < cutoff || history.count > 128) {
+            history.removeFirst()
+        }
     }
 }

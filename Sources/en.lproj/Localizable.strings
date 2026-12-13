@@ -914,3 +914,5 @@
 "Two distinct public IPs required. Both service ports remain reachable until TUN stops." = "Two distinct public IPs required. Both service ports remain reachable until TUN stops.";
 "PF permits both server endpoints until TUN stops." = "PF permits both server endpoints until TUN stops.";
 "RX/TX samples every 2 s. Log pause only affects the event list." = "RX/TX samples every 2 s. Log pause only affects the event list.";
+"Xray SOCKS · Session total" = "Xray SOCKS · Session total";
+"Last 2 minutes · minimum scale 1 KiB/s · includes local SOCKS checks" = "Last 2 minutes · minimum scale 1 KiB/s · includes local SOCKS checks";

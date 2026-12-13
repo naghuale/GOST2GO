@@ -170,51 +170,38 @@ struct SignalDial: View {
     }
 }
 
-private final class ScopeMotion: ObservableObject { @Published var sliding = false }
-
 struct SignalScope: View {
     let samples: [Speed]
-    var lane: Bool? = nil  // nil shares the scale, true is RX, false is TX
+    var lane: Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var scene
-    @StateObject private var motion = ScopeMotion()
 
     var body: some View {
-        let animate = !reduced && scene == .active && samples.count > 1
-        let stamp = samples.last?.recorded
+        let moving = !reduced && scene == .active && !samples.isEmpty
+        let peak = samples.reduce(1024.0) { max($0,lane == false ? 0 : $1.rx,lane == true ? 0 : $1.tx) }
         ZStack {
             SignalGrid()
-            TimelineView(.animation(minimumInterval:1/24,paused:!animate || !motion.sliding)) { tick in
-                let t = animate ? min(1,max(0,tick.date.timeIntervalSince(stamp ?? tick.date)/0.55)) : 1
-                let shift = 1-t*t*(3-2*t)
+            TimelineView(.animation(minimumInterval:1.0/15,paused:!moving)) { tick in
+                let latest = samples.last?.recorded ?? 0
+                let now = moving ? Double(DispatchTime.now().uptimeNanoseconds)/1e9 : latest
                 Canvas { ctx, size in
-                    let peak = samples.reduce(1.0) { max($0,lane == false ? 0 : $1.rx,lane == true ? 0 : $1.tx) }
-                    let step = size.width / Double(lane == nil ? 59 : max(1,samples.count-1))
+                    guard let first = samples.first, let last = samples.last else { return }
                     for rx in [true,false] where lane == nil || lane == rx {
                         let color = rx ? NexusTheme.accent : NexusTheme.signal
                         var path = Path()
-                        var last = CGPoint.zero
+                        var point = CGPoint.zero
                         for (i,sample) in samples.enumerated() {
-                            let end = i == samples.count-1
-                            let x = end ? size.width : size.width - step*(Double(samples.count-1-i)-shift)
+                            let x = size.width * sample.position(at:now)
                             let y = (size.height-8)*(1-(rx ? sample.rx : sample.tx)/peak)+4
-                            let point = CGPoint(x:x,y:end && i>0 ? y+(last.y-y)*shift : y)
-                            if i == 0 { path.move(to:point) }
-                            else {
-                                let dx = (point.x-last.x)*0.4
-                                path.addCurve(to:point,control1:CGPoint(x:last.x+dx,y:last.y),
-                                              control2:CGPoint(x:point.x-dx,y:point.y))
-                            }
-                            last = point
-                            if end {
-                                ctx.fill(Path(ellipseIn:CGRect(x:x-3,y:point.y-3,width:6,height:6)),with:.color(color))
-                            }
+                            point = CGPoint(x:x,y:y)
+                            if i == 0 { path.move(to:point) } else { path.addLine(to:point) }
                         }
-                        ctx.stroke(path,with:.color(color.opacity(0.13)),lineWidth:6)
-                        ctx.stroke(path,with:.color(color),lineWidth:1.6)
+                        ctx.stroke(path,with:.color(color.opacity(0.12)),lineWidth:4)
+                        ctx.stroke(path,with:.color(color),lineWidth:1.5)
+                        ctx.fill(Path(ellipseIn:CGRect(x:point.x-2.5,y:point.y-2.5,width:5,height:5)),with:.color(color))
                         if lane != nil && samples.count > 1 {
-                            path.addLine(to:CGPoint(x:size.width,y:size.height))
-                            path.addLine(to:CGPoint(x:0,y:size.height))
+                            path.addLine(to:CGPoint(x:size.width*last.position(at:now),y:size.height))
+                            path.addLine(to:CGPoint(x:size.width*first.position(at:now),y:size.height))
                             ctx.fill(path,with:.linearGradient(Gradient(colors:[color.opacity(0.34),.clear]),startPoint:.zero,endPoint:CGPoint(x:0,y:size.height)))
                         }
                     }
@@ -222,13 +209,7 @@ struct SignalScope: View {
             }.padding(.horizontal,6)
             if samples.isEmpty { Text("Waiting for Xray samples").font(.caption).foregroundStyle(.secondary) }
         }.clipShape(RoundedRectangle(cornerRadius:6))
-        .task(id:stamp) {
-            motion.sliding = false
-            guard animate, let stamp, Date().timeIntervalSince(stamp)<0.55 else { return }
-            motion.sliding = true
-            do { try await Task.sleep(for:.milliseconds(600)) } catch { return }
-            motion.sliding = false
-        }
+        .help(uiText("Last 2 minutes · minimum scale 1 KiB/s · includes local SOCKS checks"))
     }
 }
 
