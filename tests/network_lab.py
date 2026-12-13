@@ -152,10 +152,17 @@ escaped=[]
 def experiment():
     import socketserver,threading
     zone=Zone()
+    fault_load=sys.argv[4:]==['true','true']
+    if fault_load:
+        import lab_encrypted_dns
+        server_tls,client_tls=lab_encrypted_dns.contexts()
     class TCP(socketserver.BaseRequestHandler):
         def handle(self):
             self.request.settimeout(12)
             try:
+                if fault_load and self.request.recv(1,socket.MSG_PEEK)==bytes([22]):
+                    lab_encrypted_dns.respond(self.request,server_tls,zone)
+                    return
                 while True:
                     data=self.request.recv(1024)
                     if not data: return
@@ -243,7 +250,7 @@ def experiment():
         assert samples>10
         return {}
     x=start(cores/'xray/26.11.9/xray',xc)
-    if sys.argv[4:]==['true','true']:
+    if fault_load:
         # Run separate from trace collection. Keep the same clients alive across faults.
         arm(name)
         probe('armed',fallback,True)
@@ -257,6 +264,18 @@ def experiment():
         def worker(index):
             n=0
             ip=ips[index%2]
+            if index>=6:
+                while not stop.wait(.5):
+                    stage=phase
+                    try:
+                        lab_encrypted_dns.request(ip,443 if index<8 else 853,client_tls,zone)
+                        status='ok'
+                    except (OSError, EOFError):
+                        status='unanswered'
+                    except Exception:
+                        status='corrupt'
+                    with lock: counts[stage,index,status]+=1
+                return
             kind=['A','AAAA','TCP','TCP','UDP','UDP'][index]
             while not stop.wait(.15):
                 stage=phase
@@ -270,7 +289,7 @@ def experiment():
                             data=struct.pack('!H',1000+n)+query[2:-4]+struct.pack('!HH',1 if index==0 else 28,1)
                             expected=data[:2]+bytes.fromhex('8180')+data[4:]
                         elif kind=='TCP':
-                            data=expected=os.urandom(128)
+                            data=expected=b'T'+os.urandom(127)
                         else:
                             data=b'G2U'+os.urandom(128)
                             expected=b'G2R'+data[3:]
@@ -280,7 +299,7 @@ def experiment():
                 except OSError:
                     status='unanswered'
                 with lock: counts[stage,index,status]+=1
-        threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(6)]
+        threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(10)]
         for t in threads: t.start()
         def window(label,route,duration,up):
             nonlocal phase
@@ -293,9 +312,9 @@ def experiment():
                 assert not leaked,(label,leaked)
             phase='transition'
             with lock:
-                replies=[counts[label,i,'ok'] for i in range(6)]
-                attempts=[sum(v for (stage,j,k),v in counts.items() if stage==label and j==i) for i in range(6)]
-            print('WINDOW',label,'A AAAA TCP4 TCP6 UDP4 UDP6',attempts,'replies',replies)
+                replies=[counts[label,i,'ok'] for i in range(10)]
+                attempts=[sum(v for (stage,j,k),v in counts.items() if stage==label and j==i) for i in range(10)]
+            print('WINDOW',label,'A AAAA TCP4 TCP6 UDP4 UDP6 DoH4 DoH6 DoT4 DoT6',attempts,'replies',replies)
             assert min(attempts)>=3
             if up: assert min(replies)>30
             else: assert not any(replies)
