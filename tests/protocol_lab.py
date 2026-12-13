@@ -168,9 +168,7 @@ def failover():
                     reserve.bind((HOST,0))
                     server,outbound=fixture('socks',reserve.getsockname()[1])
                 echo=dict(type='direct',tag='echo')
-                if smart:
-                    echo['inet4_bind_address']=HOST
-                    outbound['sendThrough']=HOST
+                if smart: echo['inet4_bind_address']=HOST
                 engine.save(Path(name+'.json'),dict(inbounds=[server],outbounds=[echo],
                     route=dict(rules=(load.rules(server['listen_port']) if load else [])+[dict(ip_cidr=['127.0.0.1/32'],port=[listener.getsockname()[1],24443],
                         action='route',outbound='echo'),dict(action='reject')])))
