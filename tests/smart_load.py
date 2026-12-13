@@ -53,7 +53,10 @@ def attach(load,tag,match):
     def rule(ips,port,service):
         return dict(ip_cidr=ips,port=port,action='route',outbound='echo',
                     override_address='127.0.0.1',override_port=service.server_address[1])
-    return [dict(rule(match,443,udp),network='udp'),rule(['127.0.0.1/32'],24444,web),rule(['127.0.0.1/32'],3478,udp),rule(match,53,udp)]
+    quic=[dict(ip_cidr=[cidr],port=8443,network='udp',action='route',outbound='echo',
+               override_address='127.0.0.1',override_port=29441+2*i+int(tag==b'B'))
+          for i,cidr in enumerate(match)]
+    return quic+[dict(rule(match,443,udp),network='udp'),rule(['127.0.0.1/32'],24444,web),rule(['127.0.0.1/32'],3478,udp),rule(match,53,udp)]
 
 def datagrams(load,ip,mode):
     v6=':' in ip

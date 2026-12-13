@@ -59,7 +59,8 @@ class Load:
                     reply=stream.read(size+1)
                 if not reply: raise EOFError()
                 key=reply[:1] if reply[1:]==data and reply[:1] in (b'A',b'B') else b'corrupt'
-            except (OSError,EOFError):
+            except (OSError,EOFError) as err:
+                if self.auxiliary: print('TCP miss',ip,type(err).__name__,round(time.monotonic()-self.start_time,3))
                 key=b'failed'
             with self.lock:
                 self.count[key,ip]+=1
@@ -120,10 +121,11 @@ class Load:
             assert not any(key==b'corrupt' for key,ip in self.automatic_dns)
             print('DNS totals',dict(self.dns),'STUN',dict(self.stun),'uploads',dict(self.uploads))
             assert not any(key==b'corrupt' for key,ip in self.dns)
-            assert all(self.uploads[tag]==2 and self.stun[tag]>=20 for tag in (b'A',b'B'))
+            assert all(self.uploads[tag]==4 and self.stun[tag]>=40 for tag in (b'A',b'B'))
         print('LOAD totals',dict(self.count),'longest interval between replies',dict(self.gaps))
         if self.auxiliary:
             assert all(all(tag in (b'A',b'B') for tag,ip in counter)
                        for counter in (self.automatic_dns,self.dns,self.udp)), 'Smart datagram loss'
+            assert all(tag in (b'A',b'B') for tag,ip in self.count), 'Smart TCP loss'
         assert not any(t.is_alive() for t in self.threads)
         assert not any(k==b'corrupt' for k,ip in self.count)

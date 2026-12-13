@@ -20,7 +20,7 @@ async def main():
     out=Mock()
     with tempfile.TemporaryDirectory() as tmp, patch.object(udp_gate,'ROOT',Path(tmp)), \
          patch.object(asyncio,'open_connection',new=AsyncMock(return_value=(core,out))) as dial:
-        assert await udp_gate.negotiate(stream(greeting+bytes.fromhex('05010001')),writer,[]) is None
+        assert await udp_gate.negotiate(stream(greeting+bytes.fromhex('05020001')),writer,[]) is None
         dial.assert_not_called()
         with (Path(tmp)/'udp-handoff.lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX)
@@ -32,17 +32,27 @@ async def main():
         dial.assert_awaited_once_with('127.0.0.1',19081)
         assert [c.args[0] for c in out.write.call_args_list]==[greeting,request]
         assert writer.write.call_args.args==(reply,)
+        tcp=bytes.fromhex('050100030361626301bb')
+        server=stream(bytes.fromhex('0500')+reply+b'response')
+        dial.return_value=server,out
+        out.drain=AsyncMock()
+        task=await udp_gate.negotiate(stream(greeting+tcp+b'request'),writer,[])
+        await task
+        assert [c.args[0] for c in out.write.call_args_list][-3:]==[greeting,tcp,b'request']
+        assert writer.write.call_args.args==(reply+b'response',)
+        out.write_eof.assert_called_once()
     config=dict(outbounds=[dict(type='socks',server='127.0.0.1',tag='xray')],route=dict(rules=[]))
     tun.application_rules(config,'{"/app/a":"REJECT","/app/b":"PROXY","/app/c":"ASK"}','en0',True,'12345:'+'A'*43+'=')
     tun.guarded_udp(config,29082)
+    assert config['route']['final']=='handoff'
     def action(app,net):
         for r in config['route']['rules']:
             if 'process_path' in r and app not in r['process_path']: continue
             if 'network' in r and net not in r['network']: continue
             return r.get('outbound',r['action'])
     assert action('/app/a','udp')==action('/app/c','udp')=='reject'
-    assert action('/app/b','udp')==action('/app/d','udp')=='udp-control'
-    assert action('/app/b','tcp')=='xray' and action('/app/c','tcp').startswith('ask-')
+    assert action('/app/b','udp')==action('/app/d','udp')=='handoff'
+    assert action('/app/b','tcp')=='handoff' and action('/app/c','tcp').startswith('ask-')
     print('PASS UDP admission waits for handoff, one association, ASK/REJECT precedence')
 
 asyncio.run(main())

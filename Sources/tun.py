@@ -47,13 +47,12 @@ def full_config(endpoint):
 
 def guarded_udp(config,port):
     if not 1024<=port<=65535 or port==19081: raise ValueError('Invalid UDP control port')
-    config['outbounds'].append(dict(config['outbounds'][0],tag='udp-control',server_port=port))
+    config['outbounds'].append(dict(config['outbounds'][0],tag='handoff',server_port=port))
     # Preserve process exclusions, ASK and REJECT, including explicit proxy rules.
     rules=config['route']['rules']
-    for rule in list(rules):
-        if rule.get('outbound')=='xray':
-            rules.insert(rules.index(rule),dict(rule,network='udp',outbound='udp-control'))
-    rules.append(dict(action='route',network='udp',outbound='udp-control'))
+    for rule in rules:
+        if rule.get('outbound')=='xray': rule['outbound']='handoff'
+    config['route']['final']='handoff'
 
 def application_rules(config, raw, uplink, guarded=False, bridge=None):
     if len(raw.encode())>24576:

@@ -57,7 +57,7 @@ private struct LabScope: View {
             m.profiles = hosts
             m.activeHost = hosts[0]
             m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0],guarded:integrated,smart:smart)
-            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(300)) }
+            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(150)) }
         }
         let meter = Telemetry()
         let view = ZStack {
@@ -71,6 +71,7 @@ private struct LabScope: View {
         var measured = 0
         var ready = false
         var backupPID:Int?
+        var visited=[old]
         var prior:UInt64?
         var lastValid: (session:String, time:Double)?
         var gaps = [Double]()
@@ -108,6 +109,20 @@ private struct LabScope: View {
             if !ready && pid == old {
                 ready = true
                 try Data().write(to:URL(fileURLWithPath:tmp+"/watch-ready"),options:.withoutOverwriting)
+            } else if smart && ready {
+                if !visited.contains(pid) {
+                    let step=visited.count
+                    precondition(m.fallback?.guarded==true && m.tun && m.guardPending)
+                    precondition(measured==2*step && m.activeHost==(step%2==1 ? "127.0.0.1~2" : "127.0.0.1"))
+                    visited.append(pid)
+                    let marker=step==1 ? "backup-ready" : "step-\(step)"
+                    try Data().write(to:URL(fileURLWithPath:tmp+"/"+marker),options:.withoutOverwriting)
+                }
+                if visited.count==5 && traffic.count>=5 {
+                    precondition(sessions.count==5 && gaps.count==4 && gaps.allSatisfy { $0>0 && $0<2.5 })
+                    print("PASS four Smart switches with five RX/TX sessions")
+                    return
+                }
             } else if fallback && ready && pid != old && m.activeHost == "127.0.0.1~2" && backupPID == nil {
                 if integrated {
                     precondition(m.fallback?.guarded == true && m.tun && m.guardPending, "guarded plan lost")

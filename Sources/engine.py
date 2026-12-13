@@ -468,10 +468,12 @@ def manage(k,action,v):
             else:
                 check(state.returncode==113 and running(XR)[1], 'Service state changed')
             return result
-        gate=None
+        gate=intent=None
         def stop_selected():
-            nonlocal gate
+            nonlocal gate,intent
             if guarded_switch and gate is None:
+                intent=(ROOT/'handoff-intent.lock').open('a')
+                fcntl.flock(intent,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 gate=(ROOT/'udp-handoff.lock').open('a')
                 deadline=time.monotonic()+2
                 while True:
@@ -488,6 +490,7 @@ def manage(k,action,v):
                                       stop_selected,start_selected)
             finally:
                 if gate: gate.close()
+                if intent: intent.close()
             print('Switched · '+result['host']+' · '+str(result['ms'])+' ms · '+result['ip'])
         except SwitchError as error:
             raise ValueError(str(error)) from None

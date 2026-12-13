@@ -190,6 +190,14 @@ def failover():
                 if smart:
                     assert all(p.poll() is None for p in proxies)
                     load.slow = b'B'
+                    for step,tag in [(2,b'A'),(3,b'B')]:
+                        flag=Path(os.environ['RUNNER_TEMP'])/('step-'+str(step))
+                        deadline=time.monotonic()+210
+                        while not flag.exists():
+                            assert watcher_app.poll() is None and time.monotonic()<deadline
+                            time.sleep(.1)
+                        load.phase(tag)
+                        load.slow=tag
                 else:
                     proxies.append(subprocess.Popen(proxies[0].args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
                 started=time.monotonic()
@@ -197,6 +205,9 @@ def failover():
                 if load: load.phase(b'A')
                 assert managed_pid()!=backup
                 assert json.loads((engine.ROOT/'xray.json').read_text())==json.loads((profiles/(HOST+'.json')).read_text())
+                if smart:
+                    Path('quic-stop').touch()
+                    assert client.wait(timeout=18)==0
                 proxies[1].terminate()
                 proxies[1].wait(timeout=4)
                 connect(listener).close()
@@ -279,7 +290,22 @@ with tempfile.TemporaryDirectory() as tmp:
                 'print("ready");loop.run_forever()',str(Path(udp_gate.__file__).parent)],stdout=subprocess.PIPE)
             try:
                 assert gate.stdout.readline()==b'ready\n'
-                failover()
+                if smart:
+                    python=Path(os.environ['RUNNER_TEMP'])/'quic-env/bin/python'
+                    client=subprocess.Popen([python,'-IBu',Path(__file__).with_name('quic_soak.py')])
+                    try:
+                        for _ in range(100):
+                            assert client.poll() is None
+                            if Path('quic-ready').exists(): break
+                            time.sleep(.1)
+                        assert Path('quic-ready').exists()
+                        failover()
+                    finally:
+                        Path('quic-stop').touch()
+                        result=client.wait(timeout=18)
+                    assert result==0
+                else:
+                    failover()
             finally:
                 gate.terminate()
                 gate.wait(timeout=4)
