@@ -64,7 +64,7 @@ struct ServerGroupBar: View {
             }
         } message: {
             Text(uiText(groups.mode == .urlTest ? "Select the fastest HTTPS response." : "Select the first available server in priority order.") + " " +
-                 uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. Monitoring runs only in Profiles.") +
+                 uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. The 5-minute mode runs only in Profiles.") +
                  (groups.mode == .fallback && live ? uiText(" Auto Fallback checks every 30s across tabs. Two failures trigger one switch to a verified backup.") : ""))
         }
         .task(id:control.monitoring) {

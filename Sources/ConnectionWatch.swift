@@ -47,6 +47,9 @@ struct ConnectionWatch: View {
                 network.enable(value)
                 if !value && model.connection.offline { model.connection.pathChanged(offline:false) }
             }
+            .onChange(of:armed) { _, value in
+                if !value && model.connection.offline { model.connection.pathChanged(offline:false) }
+            }
             .onChange(of:network.revision) { _, _ in
                 guard armed else { return }
                 model.connection.pathChanged(offline:network.online == false)

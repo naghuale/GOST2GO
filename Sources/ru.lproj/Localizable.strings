@@ -654,7 +654,7 @@
 "Every 5 min" = "Каждые 5 мин";
 "Select the fastest HTTPS response." = "Выбрать сервер с самым быстрым ответом HTTPS.";
 "Select the first available server in priority order." = "Выбрать первый доступный сервер по приоритету.";
-"Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. Monitoring runs only in Profiles." = "Сервис api.ipify.org увидит выходные IP. При смене профиля работающий Xray повторит проверку и прервёт соединения. Мониторинг работает только в разделе профилей.";
+"Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. The 5-minute mode runs only in Profiles." = "Сервис api.ipify.org увидит выходные IP. При смене профиля работающий Xray повторит проверку и прервёт соединения. Пятиминутная проверка работает только в разделе профилей.";
 "Keychain-only profiles are skipped. Disable TUN, chains and custom routing before selection." = "Профили только в Связке ключей пропускаются. Перед выбором отключите TUN, цепочки и свои правила маршрутизации.";
 "No server responded. Profile unchanged." = "Нет доступных серверов. Профиль сохранён.";
 "Current profile retained" = "Текущий профиль подтверждён";

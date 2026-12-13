@@ -1,6 +1,10 @@
-# GOST2GO 0.5.0-beta.1.3 · macOS 14+ · Apple Silicon
+# GOST2GO 0.5.0-beta.1.4 · macOS 14+ · Apple Silicon
 
-Сборка 93. Запустите `zsh build.sh` из корня проекта с установленными Command Line Tools. Результат находится в dist/beta.1.3/GOST2GO.app и ZIP в dist. Сборка не устанавливает приложение, не скачивает ядра и не меняет сеть. Приложение использует ~/Library/Application Support/GOST2GO и Keychain. Не запускайте две сборки одновременно.
+Сборка 94. Запустите `zsh build.sh` из корня проекта с установленными Command Line Tools. Результат находится в dist/beta.1.4/GOST2GO.app и ZIP в dist. Сборка не устанавливает приложение, не скачивает ядра и не меняет сеть. Приложение использует ~/Library/Application Support/GOST2GO и Keychain. Не запускайте две сборки одновременно.
+
+## Beta 1.4 · автоматический резерв
+
+Profiles → группа с активным профилем и резервом → Fallback → Test & select → Auto Fallback. Одно переключение после двух ошибок HTTPS. Только при работающем Xray без TUN и пользовательской маршрутизации. [Ограничения и испытания](docs/BETA14.md).
 
 ## Beta 1.3 · восстановление и испытания
 
