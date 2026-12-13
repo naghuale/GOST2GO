@@ -20,7 +20,7 @@ struct ServerGroupBar: View {
     private var live: Bool { model.engines["xray"]?.active == true }
     private var blocked: Bool {
         guard let engine = model.engines["xray"] else { return true }
-        return model.busy || model.systemProxy.checking || model.tun || engine.entry != nil ||
+        return model.fallback != nil || model.busy || model.systemProxy.checking || model.tun || engine.entry != nil ||
             engine.pin.isEmpty || checks.running || names.isEmpty || control.customRouting
     }
 
@@ -54,11 +54,18 @@ struct ServerGroupBar: View {
             Button("Cancel",role:.cancel) {}
             Button("Run once") { run() }.disabled(blocked)
             if live {
+                if groups.mode == .fallback {
+                    Button("Auto Fallback") {
+                        guard !blocked, !customRouting else { return }
+                        model.fallback = FallbackPlan(group:groups.current,hosts:names)
+                    }.disabled(blocked || names.count < 2 || !names.contains(model.activeHost))
+                }
                 Button("Every 5 min") { control.approved = names; control.monitoring = true; run() }.disabled(blocked)
             }
         } message: {
             Text(uiText(groups.mode == .urlTest ? "Select the fastest HTTPS response." : "Select the first available server in priority order.") + " " +
-                 uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. Monitoring runs only in Profiles."))
+                 uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. Monitoring runs only in Profiles.") +
+                 (groups.mode == .fallback && live ? uiText(" Auto Fallback checks every 30s across tabs. Two failures trigger one switch to a verified backup.") : ""))
         }
         .task(id:control.monitoring) {
             guard control.monitoring else { return }

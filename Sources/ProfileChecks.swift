@@ -138,7 +138,7 @@ struct ProfileMeasurement: Decodable {
         return result.passed ? .mint : .red
     }
 
-    nonisolated private static func check(home: URL, name: String, protected: Bool, process: Process) async -> ProfileMeasurement {
+    nonisolated static func check(home: URL, name: String, protected: Bool, process: Process) async -> ProfileMeasurement {
         guard let script = Bundle.main.path(forResource: "profile_probe", ofType: "py") else { return .failed("local") }
         let worker = Task.detached(priority: .utility) { () -> ProfileMeasurement in
             guard !Task.isCancelled,

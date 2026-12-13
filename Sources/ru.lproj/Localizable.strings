@@ -840,3 +840,5 @@
 "Only download releases you trust. SHA-256 checks file integrity. Installation is manual." = "Скачивайте файлы из доверенного источника. SHA-256 проверяет целостность. Установка вручную.";
 "Switching unavailable with TUN, a chain or live custom rules." = "Переключение недоступно при TUN, цепочке или активных пользовательских правилах.";
 "Switching first checks HTTPS, then restarts Xray." = "При смене профиля сначала проверяется HTTPS, затем перезапускается Xray.";
+"Auto Fallback" = "Авторезерв";
+" Auto Fallback checks every 30s across tabs. Two failures trigger one switch to a verified backup." = " Авторезерв проверяет связь каждые 30 с во всех разделах. После двух ошибок переключается один раз на проверенный резерв.";

@@ -38,7 +38,12 @@ struct ConnectionWatch: View {
         let enabled = !model.busy && (armed ? network.online == true : active && scene == .active)
         let key = token.uuidString + String(enabled) + String(mixed) + "/\(armed)/\(network.revision)/\(network.exits)"
         Color.clear.allowsHitTesting(false)
-            .onChange(of:armed,initial:true) { _, value in
+            .task(id:key + (model.fallback?.id.uuidString ?? "") + model.activeHost + String(model.tun)) {
+                if let plan = model.fallback, network.online == true, !model.busy, !model.tun {
+                    await plan.run(model,network,graph)
+                }
+            }
+            .onChange(of:armed || model.fallback != nil,initial:true) { _, value in
                 network.enable(value)
                 if !value && model.connection.offline { model.connection.pathChanged(offline:false) }
             }

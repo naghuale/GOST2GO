@@ -112,6 +112,7 @@ final class ControlModel: ObservableObject {
     @Published var ruleRequest: StationDestination?
     @Published var stationProgress = "Refreshing…"
     @Published var recovery = Recovery()
+    @Published var fallback: FallbackPlan?
     @Published var autoReconnect = UserDefaults.standard.bool(forKey:"xray.autoReconnect") {
         didSet {
             UserDefaults.standard.set(autoReconnect,forKey:"xray.autoReconnect")
@@ -216,6 +217,7 @@ final class ControlModel: ObservableObject {
         if automatic {
             guard autoReconnect, key == "xray", action == "start", !tun, recovery.wanted else { return }
         } else if key == "xray" && ["stop","choose","chain","pin","rollback","switch-profile","start","restart"].contains(action) {
+            fallback = nil
             recovery.arm(false)
         }
         if key == "vault" {

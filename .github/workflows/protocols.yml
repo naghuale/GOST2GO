@@ -2,6 +2,10 @@ name: Beta 1.3 protocols and recovery
 on:
   workflow_dispatch:
     inputs:
+      fallback:
+        description: Test native backup selection on local TLS
+        type: boolean
+        default: false
       watcher:
         description: Run only the automatic VLESS recovery scenario
         type: boolean
@@ -26,10 +30,11 @@ jobs:
           mkdir "$HOME"
           /usr/bin/python3 -IB tools/ci_cores.py
       - name: Compile native ConnectionWatch harness
-        if: inputs.watcher
+        if: inputs.watcher || inputs.fallback
         run: zsh tools/build_watch_lab.sh
       - name: Local servers and GOST2GO session recovery
         env:
+          FALLBACK: ${{ inputs.fallback }}
           WATCHER: ${{ inputs.watcher }}
         run: |
           export HOME="$RUNNER_TEMP/gost-lab"

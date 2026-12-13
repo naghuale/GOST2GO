@@ -18,6 +18,31 @@ import SwiftUI
         m.engines["xray"] = EngineState(pin:"26.11.9", active:true)
         m.connection.finish(active:true,failed:false,refresh:true)
         m.autoReconnect = true
+        let fallback = environment["FALLBACK"] == "true"
+        if fallback {
+            let path = RecoveryNetwork()
+            path.enable(true)
+            RunLoop.main.run(until:Date().addingTimeInterval(1))
+            path.pathChanged(false)
+            precondition(path.online == false)
+            let center = NSWorkspace.shared.notificationCenter
+            center.post(name:NSWorkspace.willSleepNotification,object:nil)
+            path.pathChanged(true)
+            precondition(path.online == false)
+            center.post(name:NSWorkspace.didWakeNotification,object:nil)
+            RunLoop.main.run(until:Date().addingTimeInterval(1))
+            precondition(path.online == true)
+            path.enable(false)
+            print("PASS injected path and workspace sleep/wake")
+            let hosts = ["127.0.0.1","127.0.0.1~2"]
+            UserDefaults.standard.set(["lab":hosts],forKey:"ui.profileGroups.v1")
+            let groups = ProfileGroups()
+            groups.current = "lab"
+            groups.mode = .fallback
+            m.profiles = hosts
+            m.activeHost = hosts[0]
+            m.fallback = FallbackPlan(group:"lab",hosts:hosts)
+        }
         let view = ConnectionWatch(model:m,meter:Telemetry(),graph:GraphState())
         let w = NSWindow(contentViewController:NSHostingController(rootView:view))
         w.setContentSize(NSSize(width:100,height:50))
@@ -30,7 +55,7 @@ import SwiftUI
             if !ready && pid == old {
                 ready = true
                 try Data().write(to:URL(fileURLWithPath:tmp+"/watch-ready"),options:.withoutOverwriting)
-            } else if ready && pid != old && m.recovery.attempts > 0 {
+            } else if ready && pid != old && (fallback ? m.activeHost == "127.0.0.1~2" : m.recovery.attempts > 0) {
                 print("PASS ConnectionWatch new healthy PID, attempts",m.recovery.attempts)
                 return
             }

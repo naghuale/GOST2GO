@@ -151,6 +151,12 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) == 1:
             print(json.dumps(read()))
+        elif sys.argv[1:] == ['health']:
+            snapshot = read()
+            if not snapshot['canProbe'] or snapshot['viaChain']:
+                sys.exit(1)
+            result = read(snapshot['session'])
+            print('failed' if 'failure' in result else 'healthy')
         elif len(sys.argv) == 3 and sys.argv[1] == 'probe':
             print(json.dumps(read(sys.argv[2])))
         else:

@@ -10,6 +10,8 @@ final class RecoveryNetwork: ObservableObject {
     private var watchedPID: pid_t?
     private var processSource: DispatchSourceProcess?
     private var monitor: NWPathMonitor?
+    private var sleeping = false
+    private var sleepObserver: AnyCancellable?
     private var wake: AnyCancellable?
 
     /// Only observe the PID already verified by proxycheck. An event wakes the
@@ -37,19 +39,34 @@ final class RecoveryNetwork: ObservableObject {
         monitor?.cancel()
         monitor = nil
         wake = nil
+        sleepObserver = nil
+        sleeping = false
         online = nil
         guard enabled else { return }
         let path = NWPathMonitor()
         monitor = path
         path.pathUpdateHandler = { [weak self, weak path] update in
             guard let self, let path, self.monitor === path else { return }
-            self.online = update.status == .satisfied
-            self.revision += 1
+            self.pathChanged(update.status == .satisfied)
         }
         path.start(queue: .main)
+        sleepObserver = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+            .sink { [weak self] _ in
+                self?.sleeping = true
+                self?.pathChanged(false)
+            }
         wake = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.revision += 1 }
+            .sink { [weak self] _ in
+                guard let self, let current = self.monitor else { return }
+                self.sleeping = false
+                self.pathChanged(current.currentPath.status == .satisfied)
+            }
+    }
+
+    func pathChanged(_ available: Bool) {
+        online = !sleeping && available
+        revision += 1
     }
 
     deinit {

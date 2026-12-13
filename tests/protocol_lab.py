@@ -23,7 +23,7 @@ def certs():
         '-keyout','ca.key','-out','ca.crt','-subj','/CN=Disposable Lab CA')
     run('req','-new','-newkey','rsa:2048','-nodes','-keyout','server.key',
         '-out','request','-subj','/CN=server.test')
-    Path('ext').write_text('subjectAltName=DNS:server.test\nextendedKeyUsage=serverAuth\n')
+    Path('ext').write_text('subjectAltName=DNS:server.test,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n')
     run('x509','-req','-in','request','-CA','ca.crt','-CAkey','ca.key','-set_serial','2',
         '-days','1','-extfile','ext','-out','server.crt')
 
@@ -95,10 +95,11 @@ def managed_pid():
     assert engine.identity(pid)==str(XR)
     return pid
 
+fallback=os.getenv("FALLBACK")=="true"
 watcher=os.getenv("WATCHER")=="true"
 watch_binary=Path.cwd()/"build/Watch.app/Contents/MacOS/GOST2GO"
 
-def watch(listener,old):
+def watch(listener,old,primary=None):
     flag=Path(os.environ['RUNNER_TEMP'])/'watch-ready'
     assert not flag.exists()
     proc=subprocess.Popen([watch_binary,str(old)])
@@ -109,14 +110,65 @@ def watch(listener,old):
             time.sleep(.1)
         assert flag.exists()
         started=time.monotonic()
-        os.kill(old,signal.SIGKILL)
+        if primary:
+            primary.kill()
+            primary.wait(timeout=4)
+        else:
+            os.kill(old,signal.SIGKILL)
         assert proc.wait(timeout=85)==0
         assert managed_pid()!=old
         connect(listener).close()
-        print('PASS automatic VLESS recovery',round(time.monotonic()-started,2),'seconds')
+        print('PASS automatic fallback' if primary else 'PASS automatic VLESS recovery',round(time.monotonic()-started,2),'seconds')
     finally:
         if proc.poll() is None: proc.kill()
         proc.wait(timeout=3)
+
+def failover():
+    import ssl, threading, http.server
+    class Health(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'192.0.2.77')
+        def log_message(self,*args): pass
+    engine.ROOT.joinpath('ca.crt').write_bytes(Path('ca.crt').read_bytes())
+    profiles=engine.ROOT/'profiles'
+    profiles.mkdir(exist_ok=True)
+    proxies=[]
+    with socket.socket() as listener, http.server.ThreadingHTTPServer((HOST,24443),Health) as web:
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain('server.crt','server.key')
+        web.socket=ctx.wrap_socket(web.socket,server_side=True)
+        threading.Thread(target=web.serve_forever,daemon=True).start()
+        listener.bind((HOST,0))
+        listener.listen()
+        listener.settimeout(5)
+        try:
+            for name in (HOST,HOST+'~2'):
+                with socket.socket() as reserve:
+                    reserve.bind((HOST,0))
+                    server,outbound=fixture('socks',reserve.getsockname()[1])
+                engine.save(Path(name+'.json'),dict(inbounds=[server],outbounds=[dict(type='direct',tag='echo')],
+                    route=dict(rules=[dict(ip_cidr=['127.0.0.1/32'],port=[listener.getsockname()[1],24443],
+                        action='route',outbound='echo'),dict(action='reject')])))
+                cfg=dict(inbounds=[dict(listen=HOST,port=19081,protocol='socks',settings=dict(udp=True))],
+                         outbounds=[outbound])
+                engine.save(profiles/(name+'.json'),cfg)
+                if name==HOST: engine.save(engine.ROOT/'xray.json',cfg)
+                proxies.append(subprocess.Popen([SB,'run','-c',name+'.json'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+                time.sleep(.5)
+                assert proxies[-1].poll() is None
+            engine.manage('xray','start',VERSION)
+            connect(listener).close()
+            watch(listener,managed_pid(),proxies[0])
+            assert json.loads((engine.ROOT/'xray.json').read_text())==cfg
+            print('PASS backup configuration and payload')
+        finally:
+            for proxy in proxies:
+                proxy.terminate()
+                proxy.wait(timeout=4)
+            engine.stop('xray')
+            web.shutdown()
 
 def case(kind):
     with socket.socket() as listener:
@@ -176,6 +228,10 @@ failures=[]
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
+    if fallback:
+        failover()
+        os.chdir(Path.home())
+        sys.exit(0)
     for kind in ('socks','http','shadowsocks','vmess','trojan','vless'):
         if watcher and kind!='vless': continue
         try: case(kind)

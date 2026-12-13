@@ -64,6 +64,11 @@ struct ProfilesView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 profileHeaderTitle
+                if let plan = model.fallback {
+                    Button { model.fallback = nil } label: {
+                        Label("Auto Fallback",systemImage:"stop.circle.fill")
+                    }.foregroundStyle(NexusTheme.signal).help(uiText("Stop monitoring") + " · " + plan.group)
+                }
                 Spacer()
                 GroupMenu(groups: groups, host: chosen, profiles: model.profiles)
                     .disabled(model.busy || checks.running || orbit.inspectingVault)
