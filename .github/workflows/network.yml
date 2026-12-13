@@ -1,4 +1,4 @@
-name: Beta 1.1 isolated network
+name: Beta 1.2 isolated network
 on: workflow_dispatch
 permissions:
   contents: read

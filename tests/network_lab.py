@@ -7,6 +7,7 @@ if (len(sys.argv)!=4 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdig
     sys.exit('Only for disposable network workflow')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
 import tun
+from lab_trace import Trace
 base=Path(sys.argv[1])
 cores=base/'Library/Application Support/GOST2GO'
 tun.BASE=base
@@ -82,6 +83,8 @@ def kill(p):
     p.wait(timeout=4)
 
 received=set()
+sent=set()
+returned=set()
 ports=set()
 def exchange(n):
     ip=ips[n%2]
@@ -97,6 +100,7 @@ def exchange(n):
         expected=data[:2]+b'\x81\x80'+data[4:] if n%4<2 else data
         try:
             assert s.recv(1024)==expected
+            if n%4<2: returned.add(n)
         except socket.timeout:
             print("timeout",n,"port reused",reused,"at responder",n in received)
             raise
@@ -110,7 +114,9 @@ def experiment():
         def handle(self):
             data,s=self.request
             received.add(int.from_bytes(data[:2],"big"))
-            s.sendto(data[:2]+b'\x81\x80'+data[4:],self.client_address)
+            size=s.sendto(data[:2]+b'\x81\x80'+data[4:],self.client_address)
+            assert size==len(data)
+            sent.add(int.from_bytes(data[:2],"big"))
     tcp=socketserver.ThreadingTCPServer((local,0),TCP)
     udp=socketserver.UDPServer((local,tcp.server_address[1]),UDP)
     for server in (tcp,udp):
@@ -141,6 +147,12 @@ def experiment():
     print('dual stack',name)
     tun.inspect_guard()
     for i in range(4): exchange(i)
+    port=tcp.server_address[1]
+    traces=[
+        Trace(name,'udp port 53',query[12:]),
+        Trace('lo0','udp and host 127.0.0.1 and (udp[8:4]=0x00000001 or udp[8:4]=0x00000004)',query[12:]),
+        Trace('lo0',f'udp port {port}',query[12:])]
+    time.sleep(1)
     def sample(i):
         time.sleep(.025)
         try:
@@ -155,6 +167,12 @@ def experiment():
             print('exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
     print('DNS unique at responder',len([i for i in received if i>=1000]))
     print('seconds',round(time.monotonic()-t,2),'errors',errors)
+    time.sleep(1)
+    for tr in traces: tr.stop()
+    stages=[tr.ids[0] for tr in traces]+[received,sent]+[tr.ids[1] for tr in reversed(traces)]+[returned]
+    expected={1000+i for i in range(800) if i%4<2}
+    for label,seen in zip('tun socks upstream received sent upstreamBack socksBack tunBack client'.split(),stages):
+        print('TRACE',label,len(expected & seen),'missing',sorted(expected-seen)[:12])
     assert not observe()
     kill(x)
     probe('Xray down',name,True)
