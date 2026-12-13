@@ -9,6 +9,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
 import tun
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 from lab_trace import Trace
+from lab_system_dns import Zone
 base=Path(sys.argv[1])
 cores=base/'Library/Application Support/GOST2GO'
 tun.BASE=base
@@ -147,6 +148,7 @@ def established(victim,route):
 escaped=[]
 def experiment():
     import socketserver,threading
+    zone=Zone()
     class TCP(socketserver.BaseRequestHandler):
         def handle(self):
             self.request.settimeout(12)
@@ -162,6 +164,10 @@ def experiment():
             if data.startswith(b'G2U'):
                 if data==b'G2U-after': escaped.append(True)
                 s.sendto(b'G2R'+data[3:],self.client_address)
+                return
+            response=zone.reply(data)
+            if response:
+                s.sendto(response,self.client_address)
                 return
             received.add(int.from_bytes(data[:2],"big"))
             size=s.sendto(data[:2]+b'\x81\x80'+data[4:],self.client_address)
@@ -197,6 +203,8 @@ def experiment():
     print('dual stack',name)
     tun.inspect_guard()
     for i in range(4): exchange(i)
+    zone.verify(ips[0],wait)
+    assert not observe()
     port=tcp.server_address[1]
     traces=[
         Trace(name,'udp and (port 53 or port 443)',query[12:]),
