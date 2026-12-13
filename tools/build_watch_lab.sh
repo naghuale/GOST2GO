@@ -16,5 +16,6 @@ for script in $app/Contents/Resources/{profile_probe,telemetry}.py; do
     grep -q 'cacert' "$script"
     if grep -q 'ipify' "$script"; then exit 3; fi
 done
+if [[ "${INTEGRATED:-}" == true ]]; then /usr/bin/python3 -IB tests/adapt_guard.py; fi
 xcrun swiftc -j 4 -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 build/watch/*.swift tests/RecoveryWatch.swift -o $app/Contents/MacOS/GOST2GO
 codesign --force --sign - "$app"

@@ -183,23 +183,25 @@ struct SignalScope: View {
             SignalGrid()
             TimelineView(.animation(minimumInterval:1.0/15,paused:!moving)) { tick in
                 let latest = samples.last?.recorded ?? 0
-                let now = moving ? Double(DispatchTime.now().uptimeNanoseconds)/1e9 : latest
+                let frame = moving ? Speed.frame(samples, at:Double(DispatchTime.now().uptimeNanoseconds)/1e9) : (time:latest, points:samples)
+                let now = frame.time
+                let visible = frame.points
                 Canvas { ctx, size in
-                    guard let first = samples.first, let last = samples.last else { return }
+                    guard let first = visible.first, let last = visible.last else { return }
                     for rx in [true,false] where lane == nil || lane == rx {
                         let color = rx ? NexusTheme.accent : NexusTheme.signal
                         var path = Path()
                         var point = CGPoint.zero
-                        for (i,sample) in samples.enumerated() {
+                        for (i,sample) in visible.enumerated() {
                             let x = size.width * sample.position(at:now)
                             let y = (size.height-8)*(1-(rx ? sample.rx : sample.tx)/peak)+4
                             point = CGPoint(x:x,y:y)
-                            if i == 0 { path.move(to:point) } else { path.addLine(to:point) }
+                            if i == 0 || visible[i-1].segment != sample.segment { path.move(to:point) } else { path.addLine(to:point) }
                         }
                         ctx.stroke(path,with:.color(color.opacity(0.12)),lineWidth:4)
                         ctx.stroke(path,with:.color(color),lineWidth:1.5)
                         ctx.fill(Path(ellipseIn:CGRect(x:point.x-2.5,y:point.y-2.5,width:5,height:5)),with:.color(color))
-                        if lane != nil && samples.count > 1 {
+                        if lane != nil && visible.count > 1 && first.segment == last.segment {
                             path.addLine(to:CGPoint(x:size.width*last.position(at:now),y:size.height))
                             path.addLine(to:CGPoint(x:size.width*first.position(at:now),y:size.height))
                             ctx.fill(path,with:.linearGradient(Gradient(colors:[color.opacity(0.34),.clear]),startPoint:.zero,endPoint:CGPoint(x:0,y:size.height)))

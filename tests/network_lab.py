@@ -201,7 +201,7 @@ def experiment():
     xc=dict(log=dict(loglevel='warning'),inbounds=[dict(listen=local,port=19081,protocol='socks',
         settings=dict(udp=True,ip=local))],outbounds=[dict(protocol='freedom',sendThrough=local,
         settings=dict(redirect=local+':'+str(tcp.server_address[1])))])
-    x=start(cores/'xray/26.11.9/xray',xc)
+
     def arm(allowed):
         rule=tun.guard_rules(allowed,'1.1.1.1','443').splitlines()[1]
         assert rule.endswith('to ! <g2g>')
@@ -209,6 +209,38 @@ def experiment():
         with patch.object(tun,'guard_rules',return_value=scoped):
             tun.arm_guard(allowed,'1.1.1.1','443')
 
+    if sys.argv[5]=='integrated':
+        arm(name)
+        probe('armed',fallback,True)
+        sb=start(cores/'sing-box/1.14.9/sing-box',config)
+        wait(lambda:routes(name))
+        tun.inspect_guard()
+        (base/'guard-ready').touch(exist_ok=False)
+        marker=base/'pair-marker'
+        samples=0
+        deadline=time.monotonic()+240
+        while not (base/'finish').exists():
+            assert time.monotonic()<deadline and sb.poll() is None
+            assert not observe(), 'escape detected'
+            assert routes(name)
+            tun.inspect_guard()
+            samples+=1
+            if (base/'ports').exists() and not marker.exists():
+                ports=(base/'ports').read_text()
+                a,b=map(int,ports.split(','))
+                assert 1024<=a<=65535 and 1024<=b<=65535 and a!=b
+                with marker.open('x') as out:
+                    out.write(tun.pair_digest(name,'127.0.0.1,127.0.0.1',ports))
+                    os.fchmod(out.fileno(),0o644)
+        print('PF and route checks',samples)
+        kill(sb)
+        wait(lambda:routes(fallback))
+        probe('after TUN loss',fallback,True)
+        tun.stop(True)
+        probe('recovery',fallback,False)
+        assert samples>10
+        return {}
+    x=start(cores/'xray/26.11.9/xray',xc)
     if sys.argv[5]=='true':
         # The old uplink is itself a disposable echo TUN, not the runner NIC.
         old=start(cores/'sing-box/1.14.9/sing-box',config)

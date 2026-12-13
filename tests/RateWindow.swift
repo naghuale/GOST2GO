@@ -23,7 +23,20 @@ import Foundation
         for i in 8...200 { sample(UInt64(i),70,120) }
         precondition(rates.history.first?.recorded==79)
         sample(201,0,0)
-        precondition(rates.history.isEmpty)
+        precondition(rates.current == nil && !rates.history.isEmpty)
+        sample(203,20,20)
+        let gap = Speed.frame(rates.history,at:204)
+        precondition(gap.points.last?.recorded == 200)
+        sample(205,60,80)
+        for i in 0...30 {
+            let frame = Speed.frame(rates.history,at:205.5+Double(i)/15)
+            precondition(frame.points.last?.position(at:frame.time) == 1)
+            precondition(abs(frame.points.last!.rx - (10+Double(i)/3))<1e-8)
+        }
+        rates.interrupt()
+        precondition(rates.current == nil && rates.last == nil)
+        sample(207,20000,20000)
+        precondition(rates.current == nil)
         print("PASS idle totals, constant scrolling, irregular samples, window clipping and reset")
     }
 }

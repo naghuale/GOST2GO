@@ -1,7 +1,11 @@
-name: Beta 1.5 protocols and recovery
+name: Beta 1.8 protocols and recovery
 on:
   workflow_dispatch:
     inputs:
+      integrated:
+        description: Protected fallback under dual-stack load on disposable macOS
+        type: boolean
+        default: false
       fallback:
         description: Test native backup selection on local TLS
         type: boolean
@@ -30,12 +34,32 @@ jobs:
           mkdir "$HOME"
           /usr/bin/python3 -IB tools/ci_cores.py
       - name: Compile native ConnectionWatch harness
-        if: inputs.watcher || inputs.fallback
+        if: inputs.watcher || inputs.fallback || inputs.integrated
+        env:
+          INTEGRATED: ${{ inputs.integrated }}
         run: zsh tools/build_watch_lab.sh
       - name: Local servers and GOST2GO session recovery
         env:
-          FALLBACK: ${{ inputs.fallback }}
+          INTEGRATED: ${{ inputs.integrated }}
+          FALLBACK: ${{ inputs.fallback || inputs.integrated }}
           WATCHER: ${{ inputs.watcher }}
         run: |
           export HOME="$RUNNER_TEMP/gost-lab"
+          if [[ "$INTEGRATED" == true ]]; then
+            [[ "${{ runner.environment }}" == github-hosted ]]
+            sudo -n /usr/bin/python3 -IBu tests/network_lab.py "$HOME" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" false integrated &
+            lab=$!
+            trap 'touch "$HOME/finish"; wait "$lab" || true' EXIT
+            for i in {1..30}; do
+              [[ -f "$HOME/guard-ready" ]] && break
+              kill -0 "$lab"
+              sleep 1
+            done
+            [[ -f "$HOME/guard-ready" ]]
+          fi
           /usr/bin/python3 -IBu tests/protocol_lab.py
+          if [[ "$INTEGRATED" == true ]]; then
+            touch "$HOME/finish"
+            trap - EXIT
+            wait "$lab"
+          fi

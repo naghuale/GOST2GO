@@ -99,7 +99,7 @@ fallback=os.getenv("FALLBACK")=="true"
 watcher=os.getenv("WATCHER")=="true"
 watch_binary=Path.cwd()/"build/Watch.app/Contents/MacOS/GOST2GO"
 
-def watch(listener,old,primary=None):
+def watch(listener,old,primary=None,load=None):
     flag=Path(os.environ['RUNNER_TEMP'])/'watch-ready'
     assert not flag.exists()
     proc=subprocess.Popen([watch_binary,str(old)])
@@ -109,6 +109,7 @@ def watch(listener,old,primary=None):
             if flag.exists(): break
             time.sleep(.1)
         assert flag.exists()
+        if load: load.phase(b'A')
         started=time.monotonic()
         if primary:
             primary.kill()
@@ -144,6 +145,11 @@ def failover():
     engine.ROOT.joinpath('ca.crt').write_bytes(Path('ca.crt').read_bytes())
     profiles=engine.ROOT/'profiles'
     profiles.mkdir(exist_ok=True)
+    load=None
+    if os.getenv('INTEGRATED')=='true':
+        sys.path.insert(0,str(watch_binary.parents[4]/'tests'))
+        from lab_load import Load
+        load=Load()
     proxies=[]
     with socket.socket() as listener, http.server.ThreadingHTTPServer((HOST,24443),Health) as web:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -159,7 +165,7 @@ def failover():
                     reserve.bind((HOST,0))
                     server,outbound=fixture('socks',reserve.getsockname()[1])
                 engine.save(Path(name+'.json'),dict(inbounds=[server],outbounds=[dict(type='direct',tag='echo')],
-                    route=dict(rules=[dict(ip_cidr=['127.0.0.1/32'],port=[listener.getsockname()[1],24443],
+                    route=dict(rules=(load.rules(server['listen_port']) if load else [])+[dict(ip_cidr=['127.0.0.1/32'],port=[listener.getsockname()[1],24443],
                         action='route',outbound='echo'),dict(action='reject')])))
                 cfg=dict(inbounds=[dict(listen=HOST,port=19081,protocol='socks',settings=dict(udp=True))],
                          outbounds=[outbound])
@@ -170,13 +176,16 @@ def failover():
                 assert proxies[-1].poll() is None
             engine.manage('xray','start',VERSION)
             connect(listener).close()
-            watcher_app=watch(listener,managed_pid(),proxies[0])
+            if load: load.start()
+            watcher_app=watch(listener,managed_pid(),proxies[0],load)
             try:
                 assert json.loads((engine.ROOT/'xray.json').read_text())==cfg
+                if load: load.phase(b'B')
                 backup=managed_pid()
                 proxies.append(subprocess.Popen(proxies[0].args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
                 started=time.monotonic()
                 assert watcher_app.wait(timeout=105)==0
+                if load: load.phase(b'A')
                 assert managed_pid()!=backup
                 assert json.loads((engine.ROOT/'xray.json').read_text())==json.loads((profiles/(HOST+'.json')).read_text())
                 proxies[1].terminate()
@@ -187,6 +196,7 @@ def failover():
                 if watcher_app.poll() is None: watcher_app.kill()
                 watcher_app.wait(timeout=4)
         finally:
+            if load: load.close()
             for proxy in proxies:
                 proxy.terminate()
                 proxy.wait(timeout=4)

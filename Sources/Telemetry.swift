@@ -63,9 +63,9 @@ private struct ProbeResult: Decodable {
         result = "HTTPS —"
     }
 
-    func stop() {
+    func stop(keepHistory: Bool = false) {
         generation = UUID()
-        rates = Rates()
+        if keepHistory { rates.interrupt() } else { rates = Rates() }
         flow = .waiting
         fadeTask?.cancel()
         fading = false
@@ -75,9 +75,9 @@ private struct ProbeResult: Decodable {
 
     func poll(_ model: ControlModel, enabled: Bool) async {
         guard !Task.isCancelled else { return }
-        stop()
+        stop(keepHistory:enabled || model.fallback != nil)
         let id = generation
-        defer { if generation == id { stop() } }
+        defer { if generation == id { stop(keepHistory:true) } }
         while enabled && !Task.isCancelled && generation == id {
             let clock = ContinuousClock()
             let next = clock.now.advanced(by:.seconds(2))

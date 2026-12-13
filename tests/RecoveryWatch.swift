@@ -1,6 +1,17 @@
 import AppKit
 import SwiftUI
 
+private struct LabScope: View {
+    @ObservedObject var model: ControlModel
+    @ObservedObject var meter: Telemetry
+    var body: some View {
+        SignalScope(samples:meter.rates.history)
+            .task(id:model.connection.generation) {
+                await meter.poll(model,enabled:model.engines["xray"]?.active == true)
+            }
+    }
+}
+
 /// The test driver owns the cores. Only the normal watcher can restart Xray.
 @main enum RecoveryWatchLab {
     @MainActor static func main() throws {
@@ -19,6 +30,9 @@ import SwiftUI
         m.connection.finish(active:true,failed:false,refresh:true)
         m.autoReconnect = true
         let fallback = environment["FALLBACK"] == "true"
+        let integrated = environment["INTEGRATED"] == "true"
+        m.tun = integrated
+        m.guardPending = integrated
         if fallback {
             let path = RecoveryNetwork()
             path.enable(true)
@@ -41,17 +55,38 @@ import SwiftUI
             groups.mode = .fallback
             m.profiles = hosts
             m.activeHost = hosts[0]
-            m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0])
+            m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0],guarded:integrated)
         }
-        let view = ConnectionWatch(model:m,meter:Telemetry(),graph:GraphState())
+        let meter = Telemetry()
+        let view = ZStack {
+            ConnectionWatch(model:m,meter:meter,graph:GraphState())
+            if integrated { LabScope(model:m,meter:meter) }
+        }.environment(\.scenePhase,.active)
         let w = NSWindow(contentViewController:NSHostingController(rootView:view))
-        w.setContentSize(NSSize(width:100,height:50))
+        w.setContentSize(NSSize(width:720,height:90))
         w.orderFrontRegardless()
         let deadline = Date().addingTimeInterval(190)
         var ready = false
         var backupPID:Int?
+        var prior:UInt64?
+        var sessions = [String]()
+        var traffic = Set<String>()
+        let start = ProcessInfo.processInfo.systemUptime
         while Date() < deadline {
             RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+            if integrated, let reading = meter.rates.last, reading.time != prior {
+                prior = reading.time
+                if sessions.last != reading.session {
+                    precondition(meter.rates.current == nil)
+                    if !sessions.isEmpty { precondition(!meter.rates.history.isEmpty) }
+                    sessions.append(reading.session)
+                }
+                let rate = meter.rates.current
+                if let rate, rate.rx > 1024 && rate.tx > 1024 { traffic.insert(reading.session) }
+                print("RATE",Int(ProcessInfo.processInfo.systemUptime-start),sessions.count,
+                      Int(rate?.rx ?? -1),Int(rate?.tx ?? -1),meter.rates.history.count)
+                fflush(stdout)
+            }
             guard !m.busy, let state=m.connection.local, state.socks, let pid=state.pid else { continue }
             if !ready && pid == old {
                 ready = true
@@ -60,6 +95,11 @@ import SwiftUI
                 backupPID = pid
                 try Data().write(to:URL(fileURLWithPath:tmp+"/backup-ready"),options:.withoutOverwriting)
             } else if ready && pid != old && (fallback ? backupPID != nil && pid != backupPID && m.activeHost == "127.0.0.1" : m.recovery.attempts > 0) {
+                if integrated {
+                    guard traffic.count >= 3 else { continue }
+                    precondition(sessions.count == 3 && m.tun && m.guardPending)
+                    print("PASS three RX/TX sessions and preserved chart history")
+                }
                 print("PASS ConnectionWatch new healthy PID, attempts",m.recovery.attempts)
                 return
             }
