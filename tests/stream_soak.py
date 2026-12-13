@@ -14,7 +14,6 @@ assert N in (216,500)
 SIZE=1024
 live={}
 half=N//2
-second=asyncio.Event()
 opened=collections.Counter()
 latency=[]
 late=[]
@@ -24,7 +23,6 @@ worst=(0,'')
 stats=collections.defaultdict(collections.Counter)
 longest=collections.Counter()
 gaps=collections.Counter()
-stopping=asyncio.Event()
 fatal=[]
 
 async def read_h2(conn,reader,writer,client):
@@ -161,7 +159,9 @@ async def worker(i,tls):
         await asyncio.sleep(min(2,.15*2**min(4,attempts-1))+i%36*.022)
 
 async def main():
-    global phase_name
+    global phase_name, second, stopping
+    second=asyncio.Event()
+    stopping=asyncio.Event()
     assert __debug__ and os.getuid()!=0 and os.getenv('GITHUB_ACTIONS')=='true'
     assert os.getenv('GITHUB_REPOSITORY')=='naghuale/GOST2GO'
     assert Path.home()==Path(os.environ['RUNNER_TEMP'])/'gost-lab'
