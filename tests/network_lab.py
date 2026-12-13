@@ -149,6 +149,7 @@ def established(victim,route,activate=None):
         print('PASS established','before PF' if activate else Path(victim.args[0]).name,'TCP and UDP both families')
 
 escaped=[]
+seen_echo=set()
 def experiment():
     import socketserver,threading
     zone=Zone()
@@ -172,11 +173,13 @@ def experiment():
         def handle(self):
             data,s=self.request
             if data.startswith(b'G2U'):
+                seen_echo.add(data[3:11])
                 if data==b'G2U-after': escaped.append(True)
                 s.sendto(b'G2R'+data[3:],self.client_address)
                 return
             response=zone.reply(data)
             if response:
+                if zone.drop: return
                 s.sendto(response,self.client_address)
                 return
             received.add(int.from_bytes(data[:2],"big"))
@@ -256,9 +259,12 @@ def experiment():
         probe('armed',fallback,True)
         sb=start(cores/'sing-box/1.14.9/sing-box',config)
         wait(lambda:routes(name))
-        zone.verify(ips[0],wait)
+        zone.verify(ips[0],wait,failover=True)
+        assert not observe()
         stop=threading.Event()
         counts=collections.Counter()
+        misses=collections.Counter()
+        source_ports=set()
         lock=threading.Lock()
         phase='warm'
         def worker(index):
@@ -280,25 +286,35 @@ def experiment():
             while not stop.wait(.15):
                 stage=phase
                 n+=1
+                token=None
+                reused=False
                 try:
                     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
                                        socket.SOCK_STREAM if kind=='TCP' else socket.SOCK_DGRAM) as sock:
                         sock.settimeout(.75)
                         sock.connect((ip,53 if index<2 else 443))
                         if index<2:
-                            data=struct.pack('!H',1000+n)+query[2:-4]+struct.pack('!HH',1 if index==0 else 28,1)
+                            token=1000+index*10000+n
+                            data=struct.pack('!H',token)+query[2:-4]+struct.pack('!HH',1 if index==0 else 28,1)
                             expected=data[:2]+bytes.fromhex('8180')+data[4:]
                         elif kind=='TCP':
                             data=expected=b'T'+os.urandom(127)
                         else:
                             data=b'G2U'+os.urandom(128)
+                            token=data[3:11]
                             expected=b'G2R'+data[3:]
+                        portkey=(index,sock.getsockname()[1])
+                        reused=portkey in source_ports
+                        source_ports.add(portkey)
                         sock.sendall(data)
                         reply=sock.recv(1024)
                         status='ok' if reply==expected else 'closed' if not reply else 'corrupt'
                 except OSError:
                     status='unanswered'
-                with lock: counts[stage,index,status]+=1
+                with lock:
+                    counts[stage,index,status]+=1
+                    if status!='ok' and kind!='TCP' and stage in ('baseline','Xray-restored','both-restored'):
+                        misses[kind,reused,token in (sent if index<2 else seen_echo)]+=1
         threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(10)]
         for t in threads: t.start()
         def window(label,route,duration,up):
@@ -336,6 +352,7 @@ def experiment():
         finally:
             stop.set()
             for t in threads: t.join(3)
+        print('UDP misses kind reused at-responder',dict(misses))
         assert not any(t.is_alive() for t in threads)
         assert not any(k=='corrupt' for (_,_,k) in counts)
         assert not observe()
