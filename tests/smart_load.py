@@ -73,12 +73,14 @@ def datagrams(load,ip,mode):
         else:
             q=token+bytes.fromhex('01000001000000000000')+b'\x04leak\x04test\x03g2g\0\0'+bytes([28 if v6 else 1])+b'\0\1'
         when=time.monotonic()
+        port=None
         with socket.socket(family,socket.SOCK_DGRAM) as sock:
             try:
                 if mode==1:
                     sock.bind(('::' if v6 else '0.0.0.0',(31000 if v6 else 26000)+count))
                 sock.settimeout(1)
                 sock.connect((ip,443 if mode==2 else 53))
+                port=sock.getsockname()[1]
                 sock.send(q)
                 reply=sock.recv(512)
                 if mode==2:
@@ -87,21 +89,25 @@ def datagrams(load,ip,mode):
                     key=reply[-1:] if reply[:2]==token and reply[12:len(q)]==q[12:] else b'corrupt'
                 if key not in (b'A',b'B'): key=b'corrupt'
             except OSError:
+                print('Datagram timeout or socket error',ident,round(time.monotonic()-when,3),flush=True)
                 key=b'failed'
         with load.lock:
             (load.automatic_dns,load.dns,load.udp)[mode][key,ip]+=1
-            load.sent[ident]=(mode,ip,key,when)
+            load.sent[ident]=(mode,ip,key,when,port)
 
 
 def report(load):
     import collections
     stats=collections.Counter()
-    for ident,(mode,ip,key,when) in load.sent.items():
+    last={}
+    for ident,(mode,ip,key,when,port) in sorted(load.sent.items(),key=lambda item:item[1][3]):
+        prev=last.get((ip,mode==2,port))
+        last[ip,mode==2,port]=when
         seen=load.received.get(ident,[])
         status='ok' if seen==[key] else ('no-server' if not seen else 'no-client') if key==b'failed' else 'invalid'
         stats[mode,status]+=1
         if status!='ok':
-            print('LOSS',ident,mode,ip,seen[:3],status,round(when-load.start_time,3))
+            print('LOSS',ident,mode,ip,seen[:3],status,round(when-load.start_time,3),'port reuse interval',round(when-prev,3) if prev else None)
     print('DATAGRAM results',dict(stats))
     assert all(stats[m,'invalid']==0 for m in range(3))
     assert all(load.udp[tag,ip]>0 for tag in (b'A',b'B') for ip in ('192.0.2.42','2001:db8:1::42'))

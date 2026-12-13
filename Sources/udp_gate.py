@@ -6,6 +6,9 @@ HOST='127.0.0.1'
 ROOT=Path.home()/'Library/Application Support/GOST2GO'
 MARKER=Path('/private/var/run/local.gost2go.guard')
 
+# Shared leases overlap. Only a pending switch waits for this drain budget.
+DRAIN_SECONDS=.2
+
 async def copy_stream(source,destination):
     while True:
         chunk=await source.read(65536)
@@ -55,7 +58,7 @@ async def negotiate(reader,writer,ends):
             # transactions before switching, without pinning a long stream.
             task=asyncio.create_task(relay(reader,writer,core,out))
             try:
-                await asyncio.wait([task],timeout=.2)
+                await asyncio.wait([task],timeout=DRAIN_SECONDS)
                 return task
             except BaseException:
                 task.cancel()
@@ -66,7 +69,7 @@ async def negotiate(reader,writer,ends):
         writer.write(reply)
         await writer.drain()
         # Leave time for the first local packet to enter the new association.
-        await asyncio.sleep(.035)
+        await asyncio.sleep(DRAIN_SECONDS)
     return core
 
 async def serve(port=0):

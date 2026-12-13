@@ -36,7 +36,13 @@ async def main():
         server=stream(bytes.fromhex('0500')+reply+b'response')
         dial.return_value=server,out
         out.drain=AsyncMock()
-        task=await udp_gate.negotiate(stream(greeting+tcp+b'request'),writer,[])
+        with (Path(tmp)/'handoff-intent.lock').open('a') as intent:
+            fcntl.flock(intent,fcntl.LOCK_EX)
+            waiting=asyncio.create_task(udp_gate.negotiate(stream(greeting+tcp+b'request'),writer,[]))
+            await asyncio.sleep(.03)
+            assert dial.await_count==1
+            fcntl.flock(intent,fcntl.LOCK_UN)
+            task=await asyncio.wait_for(waiting,1)
         await task
         assert [c.args[0] for c in out.write.call_args_list][-3:]==[greeting,tcp,b'request']
         assert writer.write.call_args.args==(reply+b'response',)
@@ -53,6 +59,6 @@ async def main():
     assert action('/app/a','udp')==action('/app/c','udp')=='reject'
     assert action('/app/b','udp')==action('/app/d','udp')=='handoff'
     assert action('/app/b','tcp')=='handoff' and action('/app/c','tcp').startswith('ask-')
-    print('PASS UDP admission waits for handoff, one association, ASK/REJECT precedence')
+    print('PASS TCP and UDP admission waits for handoff, one association, ASK/REJECT precedence')
 
 asyncio.run(main())
