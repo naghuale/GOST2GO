@@ -13,6 +13,14 @@ N=int(sys.argv[1])
 assert N in (216,500)
 SIZE=1024
 live={}
+half=N//2
+second=asyncio.Event()
+opened=collections.Counter()
+latency=[]
+late=[]
+phase_name=''
+worst=(0,'')
+
 stats=collections.defaultdict(collections.Counter)
 longest=collections.Counter()
 gaps=collections.Counter()
@@ -95,7 +103,10 @@ async def worker(i,tls):
     counts=stats[group]
     last=None
     sequence=0
-    await asyncio.sleep(i*.025)
+    global worst
+    if i>=half: await second.wait()
+    await asyncio.sleep((i%half)*.025)
+    attempts=0
     while not stopping.is_set():
         reader=writer=ws=h2=first=None
         try:
@@ -110,10 +121,18 @@ async def worker(i,tls):
             while not stopping.is_set():
                 sequence+=1
                 packet=i.to_bytes(4,'big')+sequence.to_bytes(4,'big')+os.urandom(SIZE-8)
+                sent=time.monotonic()
                 reply=await asyncio.wait_for(exchange(reader,writer,ws,h2,packet),4)
                 assert reply[1:]==packet and reply[:1] in (b'A',b'B')
                 now=time.monotonic()
+                if len(phase_name)<5:
+                    latency.append(now-sent)
+                    if last is not None:
+                        late.append(sent-last-.8)
+                        worst=max(worst,(now-last,phase_name))
                 if first is None:
+                    opened[i]+=1
+                    attempts=0
                     first=now
                     tag=reply[:1]
                     counts['sessions']+=1
@@ -138,9 +157,11 @@ async def worker(i,tls):
             live.pop(i,None)
             if writer: writer.close()
             if ws is not None: await ws.close()
-        await asyncio.sleep(.15+i%36*.022)
+        attempts+=1
+        await asyncio.sleep(min(2,.15*2**min(4,attempts-1))+i%36*.022)
 
 async def main():
+    global phase_name
     assert __debug__ and os.getuid()!=0 and os.getenv('GITHUB_ACTIONS')=='true'
     assert os.getenv('GITHUB_REPOSITORY')=='naghuale/GOST2GO'
     assert Path.home()==Path(os.environ['RUNNER_TEMP'])/'gost-lab'
@@ -173,13 +194,31 @@ async def main():
         assert not fatal,fatal[:4]
         assert all(not t.done() for t in tasks)
         now=time.monotonic()
-        phase='ABABA'[:len(path)+1]
+        phase='ABABABB'[:len(path)+1]
         if phase!=path and Path('check-'+phase).exists():
+            if phase=='AB': second.set()
             if checkpoint is None: checkpoint=now
-            if len(live)==N and all(tag==b'A' and stamp>=checkpoint and now-stamp<3 for tag,stamp in live.values()):
+            n=half if phase=='A' else N
+            def valid(i):
+                tag,stamp=live[i]
+                expected=b'A' if i<half and len(phase)<=5 else b'B'
+                sessions=1+int(i<half and len(phase)>5)+int(len(phase)>6)
+                return tag==expected and opened[i]==sessions and stamp>=checkpoint and now-stamp<3
+            if len(live)==n and all(valid(i) for i in range(n)):
                 path=phase
+                phase_name=phase
                 checkpoint=None
-                print('STREAM simultaneous pinned A',N,path,round(now-start,2),flush=True)
+                print('STREAM verified',path,collections.Counter(tag for tag,_ in live.values()),
+                      'elapsed',round(now-start,2),flush=True)
+                if len(path)==5:
+                    for name,values in [('echo',latency),('wake delay',late)]:
+                        values.sort()
+                        print('STREAM baseline ms',name,'p50 p95 p99 max',
+                              [round(values[int(p*(len(values)-1))]*1000,2) for p in (.5,.95,.99,1)])
+                    print('STREAM baseline worst interval',worst,'exchanges',len(latency),flush=True)
+                    assert all(not stats[g]['breaks'] and not stats[g]['open_failed'] for g in KINDS)
+                if len(path)>=6:
+                    print('STREAM cumulative breaks',sum(stats[g]['breaks'] for g in KINDS),flush=True)
                 Path('streams-'+path).touch()
         await asyncio.sleep(.1)
     assert len(live)==N
@@ -189,9 +228,9 @@ async def main():
     for group in KINDS:
         print('STREAM report',group,dict(stats[group]),'longest',round(longest[group],2),
               'max echo interval',round(gaps[group],3),flush=True)
-    assert not fatal and path=='ABABA', (fatal[:4],path)
-    assert sum(stats[g]['sessions'] for g in KINDS)==N
-    assert all(not stats[g]['breaks'] and not stats[g]['open_failed'] for g in KINDS)
+    assert not fatal and path=='ABABABB', (fatal[:4],path)
+    assert sum(stats[g]['sessions'] for g in KINDS)==2*N+half
+    assert sum(stats[g]['breaks'] for g in KINDS)==N+half
     assert all(longest[g]>580 and stats[g]['echo']>10000 for g in KINDS)
 
 asyncio.run(main())

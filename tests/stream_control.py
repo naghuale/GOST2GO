@@ -1,5 +1,5 @@
 """Orchestrate the disposable stream test, never select a process by name."""
-import json, select, concurrent.futures, fcntl, os, socket, subprocess, time
+import json, select, concurrent.futures, os, socket, subprocess, time
 from pathlib import Path
 from lab_load import Load, targets
 
@@ -61,28 +61,29 @@ class StreamLoad(Load):
             time.sleep(.2)
         verify(tag)
 
-    def crash(self,gate,root,watcher):
-        # The exclusive handoff lock is held only inside an actual guarded switch.
-        deadline=time.monotonic()+200
-        with (root/'udp-handoff.lock').open('a') as lock:
-            while time.monotonic()<deadline:
-                assert watcher.poll() is None and gate.poll() is None and self.client.poll() is None
-                try: fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
-                except BlockingIOError:
-                    gate.stdin.write(b'crash\n')
-                    gate.stdin.flush()
-                    assert select.select([gate.stdout],[],[],4)[0]
-                    assert gate.stdout.readline()==b'recovered\n'
-                    print('STREAM SIGKILL controller, automatic restart',flush=True)
-                    break
-                fcntl.flock(lock,fcntl.LOCK_UN)
-                time.sleep(.01)
-            else: raise AssertionError('no handoff observed')
+    def failure(self,gate,primary,watcher):
+        start=time.monotonic()
+        primary.kill()
+        assert primary.wait(timeout=4)==-9
+        print('STREAM active server A down',flush=True)
+        assert watcher.wait(timeout=95)==0
+        print('STREAM native failover seconds',round(time.monotonic()-start,3),flush=True)
+        self.phase(b'B')
+        print('STREAM server recovery seconds',round(time.monotonic()-start,3),flush=True)
+        start=time.monotonic()
+        gate.stdin.write(b'crash\n')
+        gate.stdin.flush()
+        assert select.select([gate.stdout],[],[],8)[0]
+        msg=gate.stdout.readline().split()
+        assert msg[0]==b'recovered'
+        print('STREAM relay SIGKILL restart seconds',float(msg[1]),flush=True)
+        self.phase(b'B')
+        print('STREAM relay recovery seconds',round(time.monotonic()-start,3),flush=True)
 
     def finish(self):
         Path('streams-stop').touch()
         assert self.client.wait(timeout=16)==0
-        assert self.path=='ABABA'
+        assert self.path=='ABABABB'
         assert all(self.uploads[tag]==4 and self.stun[tag]>=40 for tag in (b'A',b'B'))
 
     def close(self):

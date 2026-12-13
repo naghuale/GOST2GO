@@ -1,5 +1,5 @@
 """Guarded SOCKS handoff. Relay TCP once, leave UDP payloads in sing-box."""
-import asyncio, fcntl, os, sys, signal, resource
+import asyncio, fcntl, os, sys, signal, resource, socket, subprocess, time
 from pathlib import Path
 
 if __name__=='__main__':
@@ -80,7 +80,7 @@ async def negotiate(reader,writer,ends,backend=None):
         await asyncio.sleep(DRAIN_SECONDS)
     return core
 
-async def serve(port=0):
+async def serve(port=0,listener=None):
     soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft<4096: resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
     backend=Handoff()
@@ -107,27 +107,92 @@ async def serve(port=0):
             for end in ends: end.close()
             backend.release(writer)
             active-=1
-    server=await asyncio.start_server(accept,HOST,port,limit=512,backlog=256)
+    # 512 paused the transport on every framed 1 KiB echo.
+    bind=dict(sock=listener) if listener else dict(host=HOST,port=port)
+    server=await asyncio.start_server(accept,limit=32768,backlog=512,**bind)
     server.backend=backend
     return server
 
-async def main():
-    if os.getuid()==0 or MARKER.exists(): raise SystemExit(1)
+async def relay_process(fd):
+    parent=os.getppid()
     task=asyncio.current_task()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM,task.cancel)
-    server=await serve()
+    server=await serve(listener=socket.socket(fileno=fd))
     try:
-        print(server.sockets[0].getsockname()[1],flush=True)
-        parent=os.getppid()
+        print('ready',flush=True)
+        while parent!=1 and os.getppid()==parent:
+            await asyncio.sleep(.2)
+    finally:
+        server.close()
+        await server.backend.close()
+
+class RelaySupervisor:
+    """Keep the loopback address reserved across a relay crash."""
+    def __init__(self,port=0):
+        self.listener=socket.socket()
+        self.listener.bind((HOST,port))
+        self.listener.listen(512)
+        self.child=None
+        self.ready=asyncio.Event()
+
+    async def run(self):
+        delay=.05
+        fd=self.listener.fileno()
+        while True:
+            started=time.monotonic()
+            try:
+                self.child=await asyncio.create_subprocess_exec(sys.executable,'-IBu',__file__,
+                    'relay',str(fd),pass_fds=(fd,),start_new_session=True,
+                    stdin=subprocess.DEVNULL,stdout=subprocess.PIPE)
+                if await asyncio.wait_for(self.child.stdout.readline(),4)==b'ready\n':
+                    self.ready.set()
+                    await self.child.wait()
+            except (OSError,asyncio.TimeoutError):
+                pass
+            finally:
+                self.ready.clear()
+                child=self.child
+                if child:
+                    # Only this generation and its own private Xray children.
+                    try: os.killpg(child.pid,signal.SIGTERM)
+                    except ProcessLookupError: pass
+                    try: await asyncio.wait_for(child.wait(),2)
+                    except asyncio.TimeoutError:
+                        child.kill()
+                        await child.wait()
+                    self.child=None
+            await asyncio.sleep(delay)
+            delay=.05 if time.monotonic()-started>5 else min(2,delay*2)
+
+    async def __aenter__(self):
+        self.monitor=asyncio.create_task(self.run())
+        try:
+            await asyncio.wait_for(self.ready.wait(),6)
+        except BaseException:
+            await self.__aexit__()
+            raise
+        return self
+
+    async def __aexit__(self,*args):
+        self.monitor.cancel()
+        await asyncio.gather(self.monitor,return_exceptions=True)
+        self.listener.close()
+
+async def main():
+    if os.getuid()==0: raise SystemExit(1)
+    if len(sys.argv)==3 and sys.argv[1]=='relay':
+        return await relay_process(int(sys.argv[2]))
+    if MARKER.exists(): raise SystemExit(1)
+    task=asyncio.current_task()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM,task.cancel)
+    parent=os.getppid()
+    async with RelaySupervisor() as supervisor:
+        print(supervisor.listener.getsockname()[1],flush=True)
         while not MARKER.exists():
             if os.getppid()!=parent or parent==1: return
             await asyncio.sleep(.25)
         stamp=MARKER.stat().st_ino
         while MARKER.exists() and MARKER.stat().st_ino==stamp:
-            await asyncio.sleep(1)
-
-    finally:
-        server.close()
-        await server.backend.close()
+            await asyncio.sleep(.25)
 
 if __name__=='__main__': asyncio.run(main())

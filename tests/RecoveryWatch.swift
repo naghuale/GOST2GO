@@ -32,6 +32,7 @@ private struct LabScope: View {
         let fallback = environment["FALLBACK"] == "true"
         let integrated = environment["INTEGRATED"] == "true"
         let smart = integrated && environment["SMART_LAB"] == "true"
+        let faults = smart && environment["WATCHER"] == "true"
         m.tun = integrated
         m.guardPending = integrated
         if fallback {
@@ -113,13 +114,24 @@ private struct LabScope: View {
                 if !visited.contains(pid) {
                     let step=visited.count
                     precondition(m.fallback?.guarded==true && m.tun && m.guardPending)
-                    precondition(measured==2*step && m.activeHost==(step%2==1 ? "127.0.0.1~2" : "127.0.0.1"))
+                    precondition(measured==2*min(step,4) && m.activeHost==(step%2==1 ? "127.0.0.1~2" : "127.0.0.1"))
                     visited.append(pid)
                     let marker=step==1 ? "backup-ready" : "step-\(step)"
                     try Data().write(to:URL(fileURLWithPath:tmp+"/"+marker),options:.withoutOverwriting)
                 }
+                if faults && visited.count==6 && traffic.count>=6 {
+                    print("PASS Smart emergency failover after four planned switches")
+                    return
+                }
                 if visited.count==5 && traffic.count>=5 {
                     precondition(sessions.count==5 && gaps.count==4 && gaps.allSatisfy { $0>0 && $0<2.5 })
+                    if faults {
+                        let readyFile = tmp+"/baseline-ready"
+                        if !FileManager.default.fileExists(atPath:readyFile) {
+                            try Data().write(to:URL(fileURLWithPath:readyFile),options:.withoutOverwriting)
+                        }
+                        continue
+                    }
                     print("PASS four Smart switches with five RX/TX sessions")
                     return
                 }

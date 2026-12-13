@@ -203,8 +203,6 @@ def failover():
                 if smart:
                     assert all(p.poll() is None for p in proxies)
                     load.slow = b'B'
-                    if streams:
-                        load.crash(gate,engine.ROOT,watcher_app)
                     for step,tag in [(2,b'A'),(3,b'B')]:
                         flag=Path(os.environ['RUNNER_TEMP'])/('step-'+str(step))
                         deadline=time.monotonic()+210
@@ -215,14 +213,24 @@ def failover():
                         load.slow=tag
                 else:
                     proxies.append(subprocess.Popen(proxies[0].args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+                if streams:
+                    deadline=time.monotonic()+210
+                    while not (Path(os.environ['RUNNER_TEMP'])/'baseline-ready').exists():
+                        assert watcher_app.poll() is None and time.monotonic()<deadline
+                        time.sleep(.1)
+                    load.phase(b'A')
+                    load.failure(gate,proxies[0],watcher_app)
+                    assert json.loads((engine.ROOT/'xray.json').read_text())==cfg
+                    load.finish()
+                    connect(listener).close()
+                    print('PASS active B after server and relay failures')
+                    return
                 started=time.monotonic()
                 assert watcher_app.wait(timeout=395 if smart else 105)==0
                 if load: load.phase(b'A')
                 assert managed_pid()!=backup
                 assert json.loads((engine.ROOT/'xray.json').read_text())==json.loads((profiles/(HOST+'.json')).read_text())
-                if streams:
-                    load.finish()
-                elif smart:
+                if smart:
                     Path('quic-stop').touch()
                     assert client.wait(timeout=18)==0
                 proxies[1].terminate()
