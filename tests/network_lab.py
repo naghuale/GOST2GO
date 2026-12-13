@@ -205,7 +205,9 @@ def experiment():
     print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
-    if fault_load: inbound['stack']='system'
+    if fault_load:
+        inbound['stack']='system'
+        inbound['address']=[a.split('/')[0]+('/126' if ':' in a else '/30') for a in inbound['address']]
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     folder=base/'session-test'
     folder.mkdir()
