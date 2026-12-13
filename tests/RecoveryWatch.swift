@@ -92,6 +92,9 @@ private struct LabScope: View {
                 ready = true
                 try Data().write(to:URL(fileURLWithPath:tmp+"/watch-ready"),options:.withoutOverwriting)
             } else if fallback && ready && pid != old && m.activeHost == "127.0.0.1~2" && backupPID == nil {
+                if integrated {
+                    precondition(m.fallback?.guarded == true && m.tun && m.guardPending, "guarded plan lost")
+                }
                 backupPID = pid
                 try Data().write(to:URL(fileURLWithPath:tmp+"/backup-ready"),options:.withoutOverwriting)
             } else if ready && pid != old && (fallback ? backupPID != nil && pid != backupPID && m.activeHost == "127.0.0.1" : m.recovery.attempts > 0) {

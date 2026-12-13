@@ -12,6 +12,13 @@ def edit(path,old,new):
 
 edit(Path('build/watch/Controls.swift'), '"/private/var/run/local.gost2go.guard"',
      'ProcessInfo.processInfo.environment["HOME"]! + "/pair-marker"')
+# The isolated supervisor runs sing-box directly. Check its actual PID and binary.
+edit(Path('build/watch/Controls.swift'),
+     'let loaded=(try? invoke("/bin/launchctl",["print","system/local.gost2go.utun"])) != nil',
+     """let labHome = ProcessInfo.processInfo.environment["HOME"]!
+            let labPID = try? String(contentsOfFile:labHome + "/guard-ready", encoding:.utf8)
+            let labProcess = try? invoke("/bin/ps",["-p",labPID ?? "0","-o","comm="])
+            let loaded = labProcess?.hasSuffix("sing-box") == true""")
 for var in ('tun','state'):
     edit(resources/'engine.py', f"{var}.returncode==0 and b'state = running' in {var}.stdout",
          "(Path.home()/'pair-marker').is_file()")

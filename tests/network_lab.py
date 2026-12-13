@@ -215,7 +215,9 @@ def experiment():
         sb=start(cores/'sing-box/1.14.9/sing-box',config)
         wait(lambda:routes(name))
         tun.inspect_guard()
-        (base/'guard-ready').touch(exist_ok=False)
+        with (base/'guard-ready').open('x') as out:
+            out.write(str(sb.pid))
+            os.fchmod(out.fileno(),0o644)
         marker=base/'pair-marker'
         samples=0
         deadline=time.monotonic()+240
