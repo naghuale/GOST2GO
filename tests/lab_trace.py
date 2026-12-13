@@ -1,9 +1,10 @@
 """Count only lab IDs. Parse classic pcap in memory, never publish payloads."""
-import signal, struct, subprocess, threading, time
+import signal, struct, subprocess, threading
 
 class Trace:
     def __init__(self, iface, expression, marker):
         self.ids=[set(),set()]
+        self.echo=[set(),set()]
         self.error=None
         self.marker=marker
         self.proc=subprocess.Popen(['/usr/sbin/tcpdump','-p','-n','-i',iface,'-s','512',
@@ -22,6 +23,9 @@ class Trace:
                 size=struct.unpack('<IIII',rec)[2]
                 assert size<=65535
                 packet=stream.read(size)
+                if packet[-101:-98] in (b'G2U',b'G2R'):
+                    self.echo[packet[-99]==ord('R')].add(int.from_bytes(packet[-98:-96],'big'))
+                    continue
                 pos=packet.rfind(self.marker)
                 if pos<12: continue
                 q=packet[pos-12:pos]

@@ -37,7 +37,7 @@ def sensor():
     cmd('/sbin/ifconfig',name,'inet','192.0.2.1','192.0.2.2','up')
     cmd('/sbin/ifconfig',name,'inet6','2001:db8:1::1','prefixlen','64','alias')
     cmd('/sbin/route','-n','add','-net','192.0.2.0/24','-interface',name)
-    return s,name
+    return s
 
 def observe():
     seen=set()
@@ -57,18 +57,18 @@ def observe():
 def probe(stage,name,blocked):
     assert routes(name)
     for ip in ips:
-        for port in (53,443):
+        for port,datagram in ((53,True),(443,True),(443,False)):
             with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
-                               socket.SOCK_DGRAM if port==53 else socket.SOCK_STREAM) as s:
+                               socket.SOCK_DGRAM if datagram else socket.SOCK_STREAM) as s:
                 s.settimeout(.18)
                 try:
-                    if port==53: s.sendto(query,(ip,port))
+                    if datagram: s.sendto(query if port==53 else b'G2U-control',(ip,port))
                     else: s.connect((ip,port))
                 except OSError as e:
                     if not blocked and not isinstance(e,socket.timeout): raise
     got=observe()
     print(stage,'escape sensor',got)
-    assert got==(set() if blocked else {(ip,p,n) for ip in ips for p,n in [(17,53),(6,443)]})
+    assert got==(set() if blocked else {(ip,p,n) for ip in ips for p,n in [(17,53),(17,443),(6,443)]})
 
 def start(binary,config):
     path=base/(binary.name+'.json')
@@ -106,20 +106,29 @@ def exchange(n):
             print("timeout",n,"port reused",reused,"at responder",n in received)
             raise
 
+def echo_udp(n):
+    ip=ips[n%2]
+    with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as s:
+        s.settimeout(4)
+        s.connect((ip,443))
+        data=b'G2U'+struct.pack('!H',n)+os.urandom(96)
+        s.send(data)
+        assert s.recv(1024)==b'G2R'+data[3:]
+
 def established(victim,route):
     from contextlib import ExitStack
     with ExitStack() as stack:
         sockets=[]
-        for i in range(4):
+        for i in range(6):
             ip=ips[i%2]
             dns=i<2
             s=stack.enter_context(socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
-                                                socket.SOCK_DGRAM if dns else socket.SOCK_STREAM))
+                                                socket.SOCK_DGRAM if dns or i>=4 else socket.SOCK_STREAM))
             s.settimeout(3)
             s.connect((ip,53 if dns else 443))
-            data=struct.pack('!H',500+i)+query[2:] if dns else b'live'
+            data=struct.pack('!H',500+i)+query[2:] if dns else (b'G2U-live' if i>=4 else b'live')
             s.sendall(data)
-            assert s.recv(1024)==(data[:2]+bytes.fromhex('8180')+data[4:] if dns else data)
+            assert s.recv(1024)==(data[:2]+bytes.fromhex('8180')+data[4:] if dns else (b'G2R-live' if i>=4 else data))
             sockets.append(s)
         assert not observe()
         kill(victim)
@@ -128,13 +137,14 @@ def established(victim,route):
             for i,s in enumerate(sockets):
                 s.settimeout(.12)
                 try:
-                    s.sendall(struct.pack('!H',600+i)+query[2:] if i<2 else b'after')
+                    s.sendall(struct.pack('!H',600+i)+query[2:] if i<2 else (b'G2U-after' if i>=4 else b'after'))
                     if s.recv(1024): raise AssertionError('unexpected delivery')
                 except OSError: pass
             assert not observe(), 'existing connection escaped'
-        assert not received.intersection({600,601})
+        assert not received.intersection({600,601}) and not escaped
         print('PASS established',Path(victim.args[0]).name,'TCP and UDP both families')
 
+escaped=[]
 def experiment():
     import socketserver,threading
     class TCP(socketserver.BaseRequestHandler):
@@ -149,6 +159,10 @@ def experiment():
     class UDP(socketserver.BaseRequestHandler):
         def handle(self):
             data,s=self.request
+            if data.startswith(b'G2U'):
+                if data==b'G2U-after': escaped.append(True)
+                s.sendto(b'G2R'+data[3:],self.client_address)
+                return
             received.add(int.from_bytes(data[:2],"big"))
             size=s.sendto(data[:2]+b'\x81\x80'+data[4:],self.client_address)
             assert size==len(data)
@@ -185,10 +199,11 @@ def experiment():
     for i in range(4): exchange(i)
     port=tcp.server_address[1]
     traces=[
-        Trace(name,'udp port 53',query[12:]),
+        Trace(name,'udp and (port 53 or port 443)',query[12:]),
         Trace('lo0','udp and host 127.0.0.1 and (udp[8:4]=0x00000001 or udp[8:4]=0x00000004)',query[12:]),
         Trace('lo0',f'udp port {port}',query[12:])]
     time.sleep(1)
+    for i in range(64): echo_udp(i)
     def sample(i):
         time.sleep(.025 if i<800 else .2)
         try:
@@ -211,6 +226,10 @@ def experiment():
     expected={1000+i for i in range(batches*200) if i%4<2}
     for label,seen in zip('tun socks upstream received sent upstreamBack socksBack tunBack client'.split(),stages):
         print('TRACE',label,len(expected & seen),'missing',sorted(expected-seen)[:12])
+    for tr in traces:
+        assert tr.echo==[set(range(64)),set(range(64))], 'UDP trace missing'
+    print('PASS 64 UDP 443 IDs each direction at all three boundaries')
+    if any(expected-seen for seen in stages): errors['incomplete trace']+=1
     assert not observe()
     established(x,name)
     probe('Xray down',name,True)
@@ -227,7 +246,7 @@ def experiment():
     return errors
 
 initial=[tun.route_to(i) for i in ips]
-with sensor()[0] as sink:
+with sensor() as sink:
     fallback=sink.getsockopt(socket.SYSPROTO_CONTROL,2,32).split(b'\0')[0].decode()
     try:
         failures=experiment()
