@@ -32,7 +32,10 @@ def full_config(endpoint):
                 routes.remove(net)
                 routes.extend(net.address_exclude(host))
                 break
-    config['inbounds'][0].update(route_address=list(map(str,routes)))
+    # A client may reuse its UDP source port for a different destination.
+    # Do not keep the previous SOCKS association for the next peer.
+    config['inbounds'][0].update(route_address=list(map(str,routes)),
+                                 udp_mapping='address_and_port_dependent')
     config['route']={'rules':[{'process_name':['xray','xray-mtls','sing-box'],'action':'reject'}],
                      'final':'xray'}
     return config

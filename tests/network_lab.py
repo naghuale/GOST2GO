@@ -205,7 +205,6 @@ def experiment():
     print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
-    if fault_load: inbound['udp_timeout']='2s'
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     folder=base/'session-test'
     folder.mkdir()
@@ -263,6 +262,18 @@ def experiment():
         wait(lambda:routes(name))
         zone.verify(ips[0],wait,failover=True)
         assert not observe()
+        # Reproduce port reuse without relying on Darwin's ephemeral allocator.
+        for ip in ips:
+            family=socket.AF_INET6 if ':' in ip else socket.AF_INET
+            with socket.socket(family,socket.SOCK_DGRAM) as shared:
+                shared.settimeout(2)
+                for port in (53,443,53,443):
+                    data=query if port==53 else b'G2U-reuse'
+                    shared.sendto(data,(ip,port))
+                    payload,peer=shared.recvfrom(1024)
+                    assert peer[:2]==(ip,port),(ip,port,peer[:2])
+                    assert payload==(query[:2]+b'\x81\x80'+query[4:] if port==53 else b'G2R-reuse')
+        print('PASS same UDP socket DNS and UDP/443 both families')
         def tracing():
             return [Trace(name,'udp and (port 53 or port 443)',query[12:-4]),
                     Trace('lo0','udp and host 127.0.0.1 and (udp[8:4]=0x00000001 or udp[8:4]=0x00000004)',query[12:-4]),
