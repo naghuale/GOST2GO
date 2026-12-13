@@ -1,5 +1,5 @@
 """GitHub-hosted macOS only. Dedicated escape sensor, no default route changes."""
-import concurrent.futures, json, os, select, socket, struct, subprocess, sys, time
+import collections, concurrent.futures, json, os, select, socket, struct, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
 if (len(sys.argv)!=4 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdigit()
@@ -131,29 +131,42 @@ def experiment():
     print('dual stack',name)
     tun.inspect_guard()
     for i in range(4): exchange(i)
+    def sample(i):
+        time.sleep(.025)
+        try:
+            exchange(i)
+        except (OSError,AssertionError) as e:
+            return (ips[i%2],'DNS' if i%4<2 else 'TCP',type(e).__name__)
+    errors=collections.Counter()
     t=time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for j in range(4):
-            list(pool.map(exchange,range(200)))
+            errors.update(e for e in pool.map(sample,range(200)) if e)
             print('exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
-    print('seconds',round(time.monotonic()-t,2))
+    print('seconds',round(time.monotonic()-t,2),'errors',errors)
     assert not observe()
     kill(x)
     probe('Xray down',name,True)
+    x=start(cores/'xray/26.11.9/xray',xc)
+    for i in range(4): exchange(i)
     kill(sb)
     wait(lambda:routes(fallback))
+    probe('sing-box down',fallback,True)
+    kill(x)
     probe('both down',fallback,True)
     tun.stop(True)
     probe('recovery',fallback,False)
     print('PASS emergency recovery')
+    return errors
 
 initial=[tun.route_to(i) for i in ips]
 with sensor()[0] as sink:
     fallback=sink.getsockopt(socket.SYSPROTO_CONTROL,2,32).split(b'\0')[0].decode()
     try:
-        experiment()
+        failures=experiment()
     finally:
         for p in children: kill(p)
         tun.release_guard()
 wait(lambda:[tun.route_to(i) for i in ips]==initial)
 print('PASS original routes')
+assert not failures, failures
