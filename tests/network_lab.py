@@ -311,10 +311,6 @@ def experiment():
                     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
                                        socket.SOCK_STREAM if kind=='TCP' else socket.SOCK_DGRAM) as sock:
                         sock.settimeout(.75)
-                        if kind!='TCP':
-                            # Retain short-lived clients, isolate their source ports from
-                            # the ephemeral range used by all three local proxy hops.
-                            sock.bind(('::' if ':' in ip else '0.0.0.0', 26000+index*2000+n))
                         sock.connect((ip,53 if index<2 else 443))
                         if index<2:
                             token=1000+index*10000+n
@@ -323,7 +319,7 @@ def experiment():
                         elif kind=='TCP':
                             data=expected=b'T'+os.urandom(127)
                         else:
-                            data=b'G2U'+struct.pack('!H',index*10000+n)+os.urandom(96)
+                            data=b'G2U'+struct.pack('!H',index*10000+n)+os.urandom(126)
                             token=data[3:11]
                             expected=b'G2R'+data[3:]
                         portkey=(index,sock.getsockname()[1])
@@ -363,7 +359,7 @@ def experiment():
             with lock:
                 replies=[counts[label,i,'ok'] for i in range(10)]
                 attempts=[sum(v for (stage,j,k),v in counts.items() if stage==label and j==i) for i in range(10)]
-            print('WINDOW',label,'A AAAA TCP4 TCP6 UDP4 UDP6 DoH4 DoH6 DoT4 DoT6',attempts,'replies',replies)
+            print(f'WINDOW {label} A AAAA TCP4 TCP6 UDP4 UDP6 DoH4 DoH6 DoT4 DoT6 {attempts} replies {replies}')
             assert min(attempts)>=3
             if up: assert min(replies)>30
             else: assert not any(replies)

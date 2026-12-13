@@ -38,6 +38,9 @@ class Trace:
                             ident=int.from_bytes(body[3:5] if echo else body[:2],'big')
                             endpoints=((src,ip[off:off+2]),(dst,ip[off+2:off+4]))
                             self.tuples[ident,reverse]=endpoints[::-1] if reverse else endpoints
+                if packet[-131:-128] in (b'G2U',b'G2R'):
+                    self.echo[packet[-129]==ord('R')].add(int.from_bytes(packet[-128:-126],'big'))
+                    continue
                 if packet[-101:-98] in (b'G2U',b'G2R'):
                     self.echo[packet[-99]==ord('R')].add(int.from_bytes(packet[-98:-96],'big'))
                     continue
