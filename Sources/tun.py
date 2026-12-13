@@ -45,6 +45,16 @@ def full_config(endpoint):
                      'final':'xray'}
     return config
 
+def guarded_udp(config,port):
+    if not 1024<=port<=65535 or port==19081: raise ValueError('Invalid UDP control port')
+    config['outbounds'].append(dict(config['outbounds'][0],tag='udp-control',server_port=port))
+    # Preserve process exclusions, ASK and REJECT, including explicit proxy rules.
+    rules=config['route']['rules']
+    for rule in list(rules):
+        if rule.get('outbound')=='xray':
+            rules.insert(rules.index(rule),dict(rule,network='udp',outbound='udp-control'))
+    rules.append(dict(action='route',network='udp',outbound='udp-control'))
+
 def application_rules(config, raw, uplink, guarded=False, bridge=None):
     if len(raw.encode())>24576:
         raise ValueError('Application rules too large')
@@ -327,8 +337,8 @@ def main():
         stop(sys.argv[1]=='recover')
         print('TUN stopped · session released')
         return
-    if len(sys.argv)!=9:raise ValueError('Invalid argument count')
-    _,action,version,source,target,name,other,process,inverse=sys.argv
+    if len(sys.argv) not in (9,10):raise ValueError('Invalid argument count')
+    _,action,version,source,target,name,other,process,inverse=sys.argv[:9]
     if action not in ('start','full','guard') or version not in TRUST:raise ValueError('Unsupported TUN version')
     if (BASE/'guard.json').exists() or MARKER.exists() or job_active() or any(BASE.glob('session-*')):
         raise RuntimeError('Stop TUN first')
@@ -339,6 +349,9 @@ def main():
         if len(targets)>1 and action!='guard': raise ValueError('Pair requires guard')
         uplink=route_to(targets[0]).get('interface','')
         token=application_rules(config,other,uplink,action=='guard',name)
+        if len(sys.argv)==10:
+            if action!='guard' or len(targets)!=2: raise ValueError('Expected guarded pair')
+            guarded_udp(config,int(sys.argv[9]))
     name=config["inbounds"][0]["interface_name"]
     folder=Path(tempfile.mkdtemp(dir=BASE,prefix='session-'))
     exe=folder/'sing-box'

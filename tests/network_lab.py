@@ -221,6 +221,7 @@ def experiment():
             tun.arm_guard(allowed,'1.1.1.1','443')
 
     if sys.argv[5]=='integrated':
+        tun.guarded_udp(config,29082)
         arm(name)
         probe('armed',fallback,True)
         sb=start(cores/'sing-box/1.14.9/sing-box',config)

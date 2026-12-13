@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tun.route_to=lambda ip: {'interface':'en0' if ip in (a,b) else 'utun8'}
     engine.running=lambda k:(True,True)
     engine.verified=lambda *args: root/'xray'
+    real_start=engine.start
     engine.start=Mock()
     engine.stop=Mock()
     profile_probe.measure=Mock(return_value=dict(ip='192.0.2.1',ms=1))
@@ -53,4 +54,23 @@ with tempfile.TemporaryDirectory() as tmp:
         else: raise AssertionError('stale guard accepted')
         assert engine.stop.call_count==engine.start.call_count==profile_probe.measure.call_count==2
         assert full_tun.endpoint(json.loads((root/'xray.json').read_text()))==a
+        prepared=engine.start.call_args.kwargs['prepared']
+        with patch.object(engine,'launch') as launch:
+            real_start('xray','26.11.9',prepared=prepared)
+            assert full_tun.endpoint(json.loads((root/'session.json').read_bytes()))==a
+            for path in (root/'routing.conf',root/'xray'):
+                path.write_bytes(b'changed')
+                try: real_start('xray','26.11.9',prepared=prepared)
+                except ValueError as exc: assert 'Prepared session changed' in str(exc)
+                else: raise AssertionError('stale session accepted')
+                path.unlink()
+            launch.assert_called_once()
+        marker.read_text.return_value=tun.pair_digest('utun8',a+','+b,'443,8443')
+        engine.start.side_effect=[ValueError('failed candidate'),None]
+        try: engine.manage('xray','guard-switch',b)
+        except ValueError as exc: assert 'Previous profile restored' in str(exc)
+        else: raise AssertionError('failed launch accepted')
+        assert engine.start.call_args.kwargs['prepared'] is None
+        assert (root/'xray.json').read_bytes()==prepared[0]
+        assert json.loads((root/'active-profile.json').read_bytes())==a
 print('PASS bidirectional guarded switch with mocked OS and stale marker rejection')

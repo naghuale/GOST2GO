@@ -468,9 +468,26 @@ def manage(k,action,v):
             else:
                 check(state.returncode==113 and running(XR)[1], 'Service state changed')
             return result
+        gate=None
+        def stop_selected():
+            nonlocal gate
+            if guarded_switch and gate is None:
+                gate=(ROOT/'udp-handoff.lock').open('a')
+                deadline=time.monotonic()+2
+                while True:
+                    try:
+                        fcntl.flock(gate,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        check(time.monotonic()<deadline,'UDP handoff busy')
+                        time.sleep(.003)
+            stop(XR)
         try:
-            result=switch_profile(ROOT,v,live,validate_profile,probe_profile,
-                                  lambda: stop(XR),start_selected)
+            try:
+                result=switch_profile(ROOT,v,live,validate_profile,probe_profile,
+                                      stop_selected,start_selected)
+            finally:
+                if gate: gate.close()
             print('Switched · '+result['host']+' · '+str(result['ms'])+' ms · '+result['ip'])
         except SwitchError as error:
             raise ValueError(str(error)) from None

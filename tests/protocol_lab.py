@@ -271,7 +271,20 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
     if fallback:
-        failover()
+        if os.getenv('INTEGRATED')=='true':
+            import udp_gate
+            gate=subprocess.Popen([sys.executable,'-IBu','-c',
+                'import asyncio,sys;sys.path.insert(0,sys.argv[1]);import udp_gate;'
+                'loop=asyncio.new_event_loop();server=loop.run_until_complete(udp_gate.serve(29082));'
+                'print("ready");loop.run_forever()',str(Path(udp_gate.__file__).parent)],stdout=subprocess.PIPE)
+            try:
+                assert gate.stdout.readline()==b'ready\n'
+                failover()
+            finally:
+                gate.terminate()
+                gate.wait(timeout=4)
+        else:
+            failover()
         os.chdir(Path.home())
         sys.exit(0)
     for kind in ('socks','http','shadowsocks','vmess','trojan','vless'):

@@ -283,6 +283,7 @@ final class ControlModel: ObservableObject {
         busy=true
         status="Working…"
         DispatchQueue.global(qos:.userInitiated).async { [self] in
+            var gate:Process?
             var sessionKey:String?
             var failed = false
             var msg="Status refreshed"
@@ -314,7 +315,19 @@ final class ControlModel: ObservableObject {
                     if action == "preflight" {
                         msg = "Local checks passed · routes unchanged"
                     } else {
-                        msg=try invoke("/usr/bin/osascript",["-e",apple,source,action,pin,home.appendingPathComponent("sing-box/"+pin+"/sing-box").path,destination,iface,alternate,owner,parameter])
+                        var args=["-e",apple,source,action,pin,home.appendingPathComponent("sing-box/"+pin+"/sing-box").path,destination,iface,alternate,owner,parameter]
+                        if action=="guard", reserve != nil {
+                            let child=Process(), pipe=Pipe()
+                            child.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+                            child.arguments=["-I",helper.deletingLastPathComponent().appendingPathComponent("udp_gate.py").path]
+                            child.standardOutput=pipe
+                            try child.run()
+                            gate=child
+                            let data=pipe.fileHandleForReading.availableData
+                            guard let port=UInt16(String(decoding:data,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)), port>=1024, child.isRunning else { throw CocoaError(.fileReadCorruptFile) }
+                            args.append(String(port))
+                        }
+                        msg=try invoke("/usr/bin/osascript",args)
                         if asks {
                             let fields=msg.split(whereSeparator: { $0.isWhitespace })
                             if fields.count>=2,fields[fields.count-2]=="ASK",let last=fields.last,
@@ -340,6 +353,7 @@ final class ControlModel: ObservableObject {
             if restored { msg += " · Previous macOS proxy settings restored. Enable System Proxy again if needed." }
             let pending = FileManager.default.fileExists(atPath:"/private/var/run/local.gost2go.guard")
             let loaded=(try? invoke("/bin/launchctl",["print","system/local.gost2go.utun"])) != nil
+            if !pending, let gate, gate.isRunning { gate.terminate() }
             let files=(try? FileManager.default.contentsOfDirectory(atPath:home.appendingPathComponent("profiles").path)) ?? []
             let protected = Set(files.filter { $0.hasSuffix(".vault") }.map { String($0.dropLast(6)) })
             let names = protected.union(files.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }).sorted()
