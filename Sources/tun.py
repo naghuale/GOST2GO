@@ -188,10 +188,6 @@ def stop(emergency=False):
         result=launch('bootout',JOB)
         if result.returncode:
             raise RuntimeError('Cannot unload TUN')
-    if emergency:
-        if job_active():
-            raise RuntimeError('TUN release pending')
-        release_guard()
     folders=list(BASE.glob('session-*'))
     records=[json.loads(path.read_text()) for path in BASE.glob('session-*/recovery.json')]
     for _ in range(25):
@@ -201,6 +197,12 @@ def stop(emergency=False):
     else:
         raise RuntimeError('TUN release pending')
     changed=any(route_to(ip)!=old for row in records for ip,old in row['before'].items())
+    # Only explicit emergency recovery may accept a different uplink.
+    # Always wait for the owned interface to disappear, even on recovery.
+    if MARKER.exists() and not (BASE/'guard.json').exists():
+        raise RuntimeError('Missing Kill Switch journal · check PF')
+    if changed and not emergency and (BASE/'guard.json').exists():
+        raise RuntimeError('Routes changed · Kill Switch retained · review before Emergency recovery')
     release_guard()
     for folder in folders:
         shutil.rmtree(folder)

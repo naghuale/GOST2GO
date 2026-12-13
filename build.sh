@@ -2,7 +2,7 @@
 set -eu
 cd "${0:A:h}"
 version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
-[[ "$version" =~ '^0\.5\.0-alpha\.[0-9]+$' ]] || exit 1
+[[ "$version" =~ '^0\.5\.0-(alpha|beta)\.[0-9]+$' ]] || exit 1
 mkdir -p "dist/${version#0.5.0-}" build/cache
 app="dist/${version#0.5.0-}/GOST2GO.app"
 mkdir -p "$app/Contents"/{MacOS,Resources}
