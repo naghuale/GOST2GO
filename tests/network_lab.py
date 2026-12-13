@@ -243,6 +243,91 @@ def experiment():
         assert samples>10
         return {}
     x=start(cores/'xray/26.11.9/xray',xc)
+    if sys.argv[4:]==['true','true']:
+        # Run separate from trace collection. Keep the same clients alive across faults.
+        arm(name)
+        probe('armed',fallback,True)
+        sb=start(cores/'sing-box/1.14.9/sing-box',config)
+        wait(lambda:routes(name))
+        zone.verify(ips[0],wait)
+        stop=threading.Event()
+        counts=collections.Counter()
+        lock=threading.Lock()
+        phase='warm'
+        def worker(index):
+            n=0
+            ip=ips[index%2]
+            kind=['A','AAAA','TCP','TCP','UDP','UDP'][index]
+            while not stop.wait(.15):
+                stage=phase
+                n+=1
+                try:
+                    with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
+                                       socket.SOCK_STREAM if kind=='TCP' else socket.SOCK_DGRAM) as sock:
+                        sock.settimeout(.75)
+                        sock.connect((ip,53 if index<2 else 443))
+                        if index<2:
+                            data=struct.pack('!H',1000+n)+query[2:-4]+struct.pack('!HH',1 if index==0 else 28,1)
+                            expected=data[:2]+bytes.fromhex('8180')+data[4:]
+                        elif kind=='TCP':
+                            data=expected=os.urandom(128)
+                        else:
+                            data=b'G2U'+os.urandom(128)
+                            expected=b'G2R'+data[3:]
+                        sock.sendall(data)
+                        reply=sock.recv(1024)
+                        status='ok' if reply==expected else 'closed' if not reply else 'corrupt'
+                except OSError:
+                    status='unanswered'
+                with lock: counts[stage,index,status]+=1
+        threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(6)]
+        for t in threads: t.start()
+        def window(label,route,duration,up):
+            nonlocal phase
+            phase=label
+            end=time.monotonic()+duration
+            while time.monotonic()<end:
+                tun.inspect_guard()
+                assert routes(route)
+                leaked=observe()
+                assert not leaked,(label,leaked)
+            phase='transition'
+            with lock:
+                replies=[counts[label,i,'ok'] for i in range(6)]
+                attempts=[sum(v for (stage,j,k),v in counts.items() if stage==label and j==i) for i in range(6)]
+            print('WINDOW',label,'A AAAA TCP4 TCP6 UDP4 UDP6',attempts,'replies',replies)
+            assert min(attempts)>=3
+            if up: assert min(replies)>30
+            else: assert not any(replies)
+        try:
+            window('baseline',name,60,True)
+            kill(x)
+            window('Xray-down',name,8,False)
+            x=start(cores/'xray/26.11.9/xray',xc)
+            window('Xray-restored',name,60,True)
+            kill(sb)
+            wait(lambda:routes(fallback))
+            window('TUN-down',fallback,8,False)
+            kill(x)
+            window('both-down',fallback,8,False)
+            x=start(cores/'xray/26.11.9/xray',xc)
+            sb=start(cores/'sing-box/1.14.9/sing-box',config)
+            wait(lambda:routes(name))
+            window('both-restored',name,60,True)
+        finally:
+            stop.set()
+            for t in threads: t.join(3)
+        assert not any(t.is_alive() for t in threads)
+        assert not any(k=='corrupt' for (_,_,k) in counts)
+        assert not observe()
+        kill(sb)
+        kill(x)
+        wait(lambda:routes(fallback))
+        probe('post-load locked',fallback,True)
+        tun.stop(True)
+        probe('recovery',fallback,False)
+        print('PASS continuous crash load')
+        return {}
     if sys.argv[5]=='true':
         # The old uplink is itself a disposable echo TUN, not the runner NIC.
         old=start(cores/'sing-box/1.14.9/sing-box',config)
