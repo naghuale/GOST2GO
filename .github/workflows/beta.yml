@@ -1,0 +1,42 @@
+name: Beta macOS
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lab:
+    if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native arm64 build and signature
+        run: |
+          sw_vers
+          test "$(uname -m)" = arm64
+          zsh build.sh
+      - name: Routing and recovery model
+        run: |
+          /usr/bin/python3 -IB tests/offline.py
+          /usr/bin/python3 -IB tests/beta_guard.py
+      - name: PF syntax only
+        run: |
+          /usr/bin/python3 -IB -c 'import sys; sys.path.insert(0,"Sources"); import tun; print(tun.guard_rules("utun8","1.1.1.1","443"))' > "$RUNNER_TEMP/guard.pf"
+          sudo -n /sbin/pfctl -nf "$RUNNER_TEMP/guard.pf"
+      - name: Temporary utun lifecycle without routes
+        run: |
+          probe=$(find dist -name utun-probe -type f)
+          sudo -n "$probe"
+      - name: Fetch and verify pinned upstream cores
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          export HOME="$RUNNER_TEMP/gost-lab"
+          mkdir -p "$HOME"
+          /usr/bin/python3 -IB tools/ci_cores.py
+      - name: Local TCP and DNS through SOCKS with two core crashes
+        run: |
+          export HOME="$RUNNER_TEMP/gost-lab"
+          /usr/bin/python3 -IB tests/beta_loopback.py
