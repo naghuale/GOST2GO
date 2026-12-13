@@ -205,9 +205,6 @@ def experiment():
     print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
-    if fault_load:
-        inbound['stack']='system'
-        inbound['address']=[a.split('/')[0]+('/126' if ':' in a else '/30') for a in inbound['address']]
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     folder=base/'session-test'
     folder.mkdir()
@@ -314,6 +311,10 @@ def experiment():
                     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
                                        socket.SOCK_STREAM if kind=='TCP' else socket.SOCK_DGRAM) as sock:
                         sock.settimeout(.75)
+                        if kind!='TCP':
+                            # Retain short-lived clients, isolate their source ports from
+                            # the ephemeral range used by all three local proxy hops.
+                            sock.bind(('::' if ':' in ip else '0.0.0.0', 26000+index*2000+n))
                         sock.connect((ip,53 if index<2 else 443))
                         if index<2:
                             token=1000+index*10000+n
@@ -393,11 +394,15 @@ def experiment():
         assert not any(t.is_alive() for t in late)
         for tr in spans[-1]: tr.stop()
         paths=collections.Counter()
+        tuples={}
+        for segment in spans: tuples.update(segment[0].tuples)
+        wrong={ident for ident,rev in tuples if rev and (ident,False) in tuples and tuples[ident,True]!=tuples[ident,False]}
+        print('TUN endpoint pairs',len(tuples),'mismatches',len(wrong))
         for i,ident in missing:
             hops=[]
             for j in (0,1,2,2,1,0):
                 hops.append(int(any(ident in (segment[j].ids if i<2 else segment[j].echo)[int(len(hops)>=3)] for segment in spans)))
-            paths[''.join(map(str,hops))]+=1
+            paths[''.join(map(str,hops)),ident in wrong]+=1
         print('UDP trace paths TUN SOCKS upstream and back',dict(paths))
         print('UDP followup totals',{k:v for k,v in counts.items() if k[0]=='late'})
         print('UDP misses kind reused at-responder',dict(misses))

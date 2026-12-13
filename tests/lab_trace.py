@@ -3,6 +3,7 @@ import signal, struct, subprocess, threading
 
 class Trace:
     def __init__(self, iface, expression, marker):
+        self.tuples={}
         self.ids=[set(),set()]
         self.echo=[set(),set()]
         self.error=None
@@ -23,6 +24,20 @@ class Trace:
                 size=struct.unpack('<IIII',rec)[2]
                 assert size<=65535
                 packet=stream.read(size)
+                if len(packet)>44 and header[20:24]==bytes(4):
+                    ip=packet[4:]
+                    v=ip[0]>>4
+                    if v in (4,6):
+                        start,width,off=(12,4,20) if v==4 else (8,16,40)
+                        src=ip[start:start+width]
+                        dst=ip[start+width:start+2*width]
+                        body=ip[off+8:]
+                        if len(body)>=12:
+                            echo=body[:3] in (b'G2U',b'G2R')
+                            reverse=body[:3]==b'G2R' if echo else body[2]==129
+                            ident=int.from_bytes(body[3:5] if echo else body[:2],'big')
+                            endpoints=((src,ip[off:off+2]),(dst,ip[off+2:off+4]))
+                            self.tuples[ident,reverse]=endpoints[::-1] if reverse else endpoints
                 if packet[-101:-98] in (b'G2U',b'G2R'):
                     self.echo[packet[-99]==ord('R')].add(int.from_bytes(packet[-98:-96],'big'))
                     continue
