@@ -11,11 +11,11 @@ import subprocess
 import sys
 import time
 import tempfile
-import link_quality
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 import engine
+import link_quality
 from telemetry import HOST, owner, parse_response
 
 formats = runpy.run_path(str(Path(__file__).with_name('profile.py')))
