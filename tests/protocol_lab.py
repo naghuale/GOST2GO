@@ -95,6 +95,29 @@ def managed_pid():
     assert engine.identity(pid)==str(XR)
     return pid
 
+watcher=os.getenv("WATCHER")=="true"
+watch_binary=Path.cwd()/"build/Watch.app/Contents/MacOS/GOST2GO"
+
+def watch(listener,old):
+    flag=Path(os.environ['RUNNER_TEMP'])/'watch-ready'
+    assert not flag.exists()
+    proc=subprocess.Popen([watch_binary,str(old)])
+    try:
+        for _ in range(250):
+            assert proc.poll() is None
+            if flag.exists(): break
+            time.sleep(.1)
+        assert flag.exists()
+        started=time.monotonic()
+        os.kill(old,signal.SIGKILL)
+        assert proc.wait(timeout=85)==0
+        assert managed_pid()!=old
+        connect(listener).close()
+        print('PASS automatic VLESS recovery',round(time.monotonic()-started,2),'seconds')
+    finally:
+        if proc.poll() is None: proc.kill()
+        proc.wait(timeout=3)
+
 def case(kind):
     with socket.socket() as listener:
         listener.bind((HOST,0))
@@ -119,6 +142,9 @@ def case(kind):
             print('PASS roundtrip',kind)
             if kind=='vless':
                 old=managed_pid()
+                if watcher:
+                    watch(listener,old)
+                    return
                 os.kill(old,signal.SIGKILL)
                 for _ in range(60):
                     if not engine.running('xray')[1]: break
@@ -151,6 +177,7 @@ with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
     for kind in ('socks','http','shadowsocks','vmess','trojan','vless'):
+        if watcher and kind!='vless': continue
         try: case(kind)
         except Exception as e:
             import traceback
