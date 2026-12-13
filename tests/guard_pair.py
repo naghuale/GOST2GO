@@ -25,17 +25,17 @@ with tempfile.TemporaryDirectory() as tmp:
     tun.MARKER=marker
     tun.route_to=lambda ip: {'interface':'en0' if ip in (a,b) else 'utun8'}
     engine.running=lambda k:(True,True)
-    engine.verified=lambda *args: 'unused'
+    engine.verified=lambda *args: root/'xray'
     engine.start=Mock()
     engine.stop=Mock()
     profile_probe.measure=Mock(return_value=dict(ip='192.0.2.1',ms=1))
     payload = [base64.b64encode((profiles/(ip+'.json')).read_bytes()).decode() for ip in (a,b)]
     for i in [0,1]:
-        profile_probe.guarded_speed(json.dumps(payload+[i]),'unused',lambda:False)
+        profile_probe.guarded_speed(json.dumps(payload+[i]),root/'xray',lambda:False)
         assert profile_probe.measure.call_args.args[0] == base64.b64decode(payload[i])
     marker.read_text.return_value='stale'
     for pair in [payload,payload[::-1]]:
-        try: profile_probe.guarded_speed(json.dumps(pair+[0]),'unused',lambda:False)
+        try: profile_probe.guarded_speed(json.dumps(pair+[0]),root/'xray',lambda:False)
         except (ValueError,profile_probe.Failure): pass
         else: raise AssertionError('stale guard accepted for speed')
     assert profile_probe.measure.call_count == 2
@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory() as tmp:
     with patch.object(engine.subprocess,'run',return_value=Mock(returncode=0,stdout=b'state = running')):
         for target in [b,a]:
             engine.manage('xray','guard-switch',target)
+            raw,session,_,_=engine.start.call_args.kwargs['prepared']
+            assert raw==(root/'xray.json').read_bytes() and full_tun.endpoint(session)==target
             assert full_tun.endpoint(json.loads((root/'xray.json').read_text()))==target
         marker.read_text.return_value='stale'
         try: engine.manage('xray','guard-switch',b)

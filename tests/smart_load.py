@@ -101,4 +101,4 @@ def report(load):
             print('LOSS',ident,mode,ip,seen[:3],status,round(when-load.start_time,3))
     print('DATAGRAM results',dict(stats))
     assert all(stats[m,'invalid']==0 for m in range(3))
-    assert all(load.udp[tag,ip]>0 for tag in (b'A',b'B') for ip in load.gaps)
+    assert all(load.udp[tag,ip]>0 for tag in (b'A',b'B') for ip in ('192.0.2.42','2001:db8:1::42'))

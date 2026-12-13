@@ -170,7 +170,44 @@ def bind_local_socks(outbound):
     if len(servers)==1 and servers[0].get('address')=='127.0.0.1':
         outbound.setdefault('sendThrough','127.0.0.1')
 
-def start(k,v,validated=None):
+def finish_session(cfg,v):
+    log=ROOT/'access.log'
+    policy=ROOT/'session-policy.json'
+    # Label the default route in the runtime copy only.
+    outputs = cfg.get('outbounds', [])
+    if len(outputs) == 1 and 'routing' not in cfg and outputs[0].get('protocol') in ('http','socks','vless','trojan','vmess','shadowsocks'):
+        outputs[0].setdefault('tag', 'proxy')
+        bind_local_socks(outputs[0])
+    if policy.exists():
+        rule=json.loads(policy.read_text())
+        check(len(cfg['outbounds'])==1 and 'routing' not in cfg,'Requires an imported profile')
+        cfg['outbounds'].append(dict(protocol='blackhole',tag='gost2go-block'))
+        cfg['routing']={'rules':[rule]}
+    cfg.setdefault('log',{}).update(access=str(log),loglevel='warning')
+    cfg['log'].pop('dnsLog',None)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from telemetry import enable
+    enable(cfg,v)
+
+def core_stamp(exe):
+    # Reuse preflight only while the pinned files are unchanged.
+    def stamp(path):
+        st=path.stat()
+        return st.st_dev,st.st_ino,st.st_size,st.st_ctime_ns,st.st_mtime_ns
+    return tuple(stamp(exe.parent/name) for name in ('hash.json',XR,'geoip.dat','geosite.dat')
+                 if (exe.parent/name).exists())
+
+def start(k,v,validated=None,prepared=None):
+    if prepared is not None:
+        raw,session,binary,stamp=prepared
+        check(k==XR and configuration(k).read_bytes()==raw and core_stamp(binary)==stamp
+              and not any(os.path.lexists(ROOT/name) for name in ('routing.conf','session-policy.json','chain.json')),
+              'Prepared session changed')
+        log=ROOT/'access.log'
+        log.write_bytes(b'')
+        log.chmod(0o600)
+        save(ROOT/'session.json',session)
+        return launch(k,binary)
     exe=validated or validate(k,v)
     if k==XR:
         log=ROOT/'access.log'
@@ -197,21 +234,7 @@ def start(k,v,validated=None):
             if any(ip.startswith('geoip:') for rule in cfg['routing']['rules'] for ip in rule.get('ip',[])):
                 from geodb import GeoDB
                 GeoDB(exe.parent).require(cfg['routing'])
-        # Label the default route in the runtime copy only.
-        outputs = cfg.get('outbounds', [])
-        if len(outputs) == 1 and 'routing' not in cfg and outputs[0].get('protocol') in ('http','socks','vless','trojan','vmess','shadowsocks'):
-            outputs[0].setdefault('tag', 'proxy')
-            bind_local_socks(outputs[0])
-        if policy.exists():
-            rule=json.loads(policy.read_text())
-            check(len(cfg['outbounds'])==1 and 'routing' not in cfg,'Requires an imported profile')
-            cfg['outbounds'].append(dict(protocol='blackhole',tag='gost2go-block'))
-            cfg['routing']={'rules':[rule]}
-        cfg.setdefault('log',{}).update(access=str(log),loglevel='warning')
-        cfg['log'].pop('dnsLog',None)
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from telemetry import enable
-        enable(cfg,v)
+        finish_session(cfg,v)
         exe=runtime_exe(exe,cfg)
         save(ROOT/'session.json',cfg)
         call(exe,'run','-test','-config',ROOT/'session.json')
@@ -415,9 +438,27 @@ def manage(k,action,v):
                 verify_pair(raw)
             subprocess.run([exe,'run','-test','-format','json','-config','stdin:'],
                            input=raw,capture_output=True,timeout=20,check=True)
+        prepared=None
+        def start_selected():
+            nonlocal prepared
+            # One use only. Rollback must build the previous session from disk.
+            candidate,prepared=prepared,None
+            start(XR,old,prepared=candidate)
         def probe_profile(raw):
             from profile_probe import measure
+            nonlocal prepared
             result=measure(raw,exe,lambda: False)
+            if guarded_switch and not needs_mtls(json.loads(raw)):
+                # Hash and validate the final telemetry configuration while the
+                # current SOCKS listener is still serving requests.
+                stamp=core_stamp(exe)
+                check(verified(XR,old)==exe,'Core changed')
+                session=json.loads(raw)
+                finish_session(session,old)
+                subprocess.run([exe,'run','-test','-format','json','-config','stdin:'],
+                               input=json.dumps(session).encode(),capture_output=True,timeout=20,check=True)
+                check(core_stamp(exe)==stamp,'Core changed')
+                prepared=(raw,session,exe,stamp)
             state=subprocess.run(['/bin/launchctl','print','system/local.gost2go.utun'],
                                  capture_output=True,timeout=3)
             if guarded_switch:
@@ -429,7 +470,7 @@ def manage(k,action,v):
             return result
         try:
             result=switch_profile(ROOT,v,live,validate_profile,probe_profile,
-                                  lambda: stop(XR),lambda: start(XR,old))
+                                  lambda: stop(XR),start_selected)
             print('Switched · '+result['host']+' · '+str(result['ms'])+' ms · '+result['ip'])
         except SwitchError as error:
             raise ValueError(str(error)) from None

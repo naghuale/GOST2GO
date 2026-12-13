@@ -226,12 +226,10 @@ def experiment():
         sb=start(cores/'sing-box/1.14.9/sing-box',config)
         wait(lambda:routes(name))
         tun.inspect_guard()
-        smart_trace=True
-        if smart_trace:
-            tunnel=Trace(name,'udp and (port 53 or port 443)',None)
-            relay=Trace('lo0','udp and host 127.0.0.1 and (udp[8:4]=0x00000001 or udp[8:4]=0x00000004)',None)
-            echo=Trace('lo0','udp and host 127.0.0.1 and (udp[8:2]!=0 or udp[8:4]=0x47325544)',None)
-            time.sleep(.6)
+        tunnel=Trace(name,'udp and (port 53 or port 443)',None)
+        relay=Trace('lo0','udp and host 127.0.0.1 and (udp[8:4]=0x00000001 or udp[8:4]=0x00000004)',None)
+        echo=Trace('lo0','udp and host 127.0.0.1 and (udp[8:2]!=0 or udp[8:4]=0x47325544)',None)
+        time.sleep(.6)
         with (base/'guard-ready').open('x') as out:
             out.write(str(sb.pid))
             os.fchmod(out.fileno(),0o644)
@@ -251,13 +249,12 @@ def experiment():
                 with marker.open('x') as out:
                     out.write(tun.pair_digest(name,'127.0.0.1,127.0.0.1',ports))
                     os.fchmod(out.fileno(),0o644)
-        if smart_trace:
-            for tr in (tunnel,relay,echo): tr.stop()
-            paths=collections.Counter()
-            for ident,events in tunnel.events.items():
-                paths[''.join(events),''.join(relay.events[ident]),''.join(echo.events[ident])]+=1
-            print('TRACE TUN SOCKS endpoint',paths.most_common(15))
-            if tunnel.events: assert paths['QR','QQRR','QR']>100
+        for tr in (tunnel,relay,echo): tr.stop()
+        paths=collections.Counter()
+        for ident,events in tunnel.events.items():
+            paths[''.join(events),''.join(relay.events[ident]),''.join(echo.events[ident])]+=1
+        print('TRACE TUN SOCKS endpoint',paths.most_common(15))
+        if tunnel.events: assert paths['QR','QQRR','QR']>100
         print('PF and route checks',samples)
         kill(sb)
         wait(lambda:routes(fallback))

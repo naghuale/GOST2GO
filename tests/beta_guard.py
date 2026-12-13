@@ -70,6 +70,7 @@ class Guard(unittest.TestCase):
         for port in ['53','853','5353','5355']:
             with self.assertRaises(ValueError): tun.guard_rules('utun8','1.1.1.1',port)
 
+    @patch.object(tun,'occupied_networks',new=lambda: set())
     def test_direct_conflict(self):
         with self.assertRaisesRegex(ValueError,'DIRECT'):
             tun.application_rules(tun.full_config('1.1.1.1'),'{"/usr/bin/curl":"DIRECT"}','en0',True)

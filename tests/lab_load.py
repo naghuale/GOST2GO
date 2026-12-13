@@ -122,5 +122,8 @@ class Load:
             assert not any(key==b'corrupt' for key,ip in self.dns)
             assert all(self.uploads[tag]==2 and self.stun[tag]>=20 for tag in (b'A',b'B'))
         print('LOAD totals',dict(self.count),'longest interval between replies',dict(self.gaps))
+        if self.auxiliary:
+            assert all(all(tag in (b'A',b'B') for tag,ip in counter)
+                       for counter in (self.automatic_dns,self.dns,self.udp)), 'Smart datagram loss'
         assert not any(t.is_alive() for t in self.threads)
         assert not any(k==b'corrupt' for k,ip in self.count)
