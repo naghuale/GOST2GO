@@ -38,7 +38,8 @@ def full_config(endpoint):
                                  udp_mapping='address_and_port_dependent')
     config['route']={'rules':[{'process_name':['xray','xray-mtls','sing-box'],'action':'reject'},
                               # Bound idle SOCKS associations that can outlive a restarted Xray.
-                              {'network':'udp','port':[53,443],'action':'route-options','udp_timeout':'15s'}],
+                              {'network':'udp','port':53,'action':'route-options','udp_timeout':'5s'},
+                              {'network':'udp','port':443,'action':'route-options','udp_timeout':'15s'}],
                      'final':'xray'}
     return config
 

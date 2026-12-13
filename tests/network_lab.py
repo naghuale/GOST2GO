@@ -429,6 +429,7 @@ def experiment():
         probe('post-load locked',fallback,True)
         tun.stop(True)
         probe('recovery',fallback,False)
+        assert tuples and not wrong, 'UDP endpoint mismatch or empty trace'
         print('PASS continuous crash load')
         return {}
     if sys.argv[5]=='true':
