@@ -1,0 +1,45 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>GOST2GO · Память и дескрипторы</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;max-width:1120px;padding:4vw;background:#050911;color:#e3f2ff;font:15px -apple-system,system-ui,sans-serif}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header,output,b{color:#00e5ff;font:600 14px ui-monospace,monospace}h1{font-size:clamp(23px,3vw,34px);margin:28px 0 8px}p,small,footer{color:#9eb7cd;line-height:1.55}
+section{margin:18px 0;padding:16px 20px;background:linear-gradient(110deg,#0d1d2b,#08121e);border:1px solid #20384c;border-radius:14px}
+h2{font-size:16px;margin:0}i{color:#38dbc1;font:inherit}svg{display:block;width:100%;margin-top:8px;cursor:crosshair}input{width:100%;accent-color:#00e5ff}footer{font-size:13px}text{fill:#a7bfd0;font:13px monospace}
+</style>
+<header><span>ϟ GOST2GO &nbsp; / &nbsp; BETA 1.3</span><span>macOS · ARM64</span></header>
+<h1>Память и открытые дескрипторы</h1>
+<p>12 800 обменов TCP и DNS, затем минута простоя. Затенённая область справа показывает замеры после нагрузки.</p>
+<div class="row"><label for="point">Выберите замер</label><output id="sample"></output></div>
+<input type="range" min="0" max="69" value="63" id="point">
+<section><div class="row"><h2>Резидентная память · МиБ</h2><b></b></div><svg viewBox="0 0 960 198" role="img" aria-label="График RSS"></svg></section>
+<section><div class="row"><h2>Открытые дескрипторы</h2><b></b></div><svg viewBox="0 0 960 198" role="img" aria-label="График открытых дескрипторов"></svg></section>
+<footer>Время в секундах от первого замера · Графики показывают только процессы ядер</footer>
+<script>
+const rows=[[0, "200", 543, 365, 39680, 55280], [5, "400", 835, 560, 47776, 59184], [10, "600", 831, 558, 49200, 61856], [15, "800", 873, 583, 51536, 63648], [29, "1000", 237, 165, 53504, 63744], [42, "1200", 245, 170, 54560, 63776], [56, "1400", 239, 166, 56272, 63888], [70, "1600", 239, 166, 58288, 63920], [84, "1800", 237, 165, 58768, 63984], [97, "2000", 242, 168, 59104, 64000], [111, "2200", 242, 168, 59136, 64080], [125, "2400", 245, 170, 59168, 64096], [138, "2600", 239, 166, 59216, 64112], [152, "2800", 245, 166, 59248, 64160], [166, "3000", 236, 164, 59280, 64208], [180, "3200", 239, 166, 59344, 64224], [193, "3400", 245, 170, 59344, 64240], [207, "3600", 242, 168, 59408, 64256], [221, "3800", 242, 168, 59408, 64256], [235, "4000", 236, 164, 59408, 64336], [248, "4200", 234, 163, 59472, 64336], [263, "4400", 233, 162, 59488, 64352], [276, "4600", 245, 170, 59488, 64400], [291, "4800", 233, 162, 59488, 64464], [304, "5000", 245, 170, 59488, 64496], [318, "5200", 239, 166, 59536, 64528], [332, "5400", 239, 166, 59584, 64528], [346, "5600", 243, 169, 59584, 64528], [360, "5800", 242, 168, 59600, 64576], [373, "6000", 245, 170, 59616, 64592], [387, "6200", 239, 166, 59648, 64592], [401, "6400", 236, 164, 59648, 64592], [415, "6600", 245, 170, 59648, 64592], [428, "6800", 245, 170, 59664, 64592], [442, "7000", 240, 166, 59664, 64640], [456, "7200", 239, 166, 59664, 64640], [470, "7400", 245, 166, 59664, 64672], [484, "7600", 243, 169, 59664, 64704], [497, "7800", 254, 176, 59680, 64704], [510, "8000", 251, 174, 59680, 64704], [524, "8200", 245, 170, 59680, 64720], [537, "8400", 242, 168, 59696, 64720], [551, "8600", 240, 167, 59696, 64720], [564, "8800", 251, 174, 59712, 64752], [578, "9000", 251, 174, 59728, 64768], [591, "9200", 253, 175, 59744, 64768], [605, "9400", 245, 170, 59744, 64816], [618, "9600", 250, 173, 59760, 64816], [632, "9800", 233, 162, 59760, 64832], [646, "10000", 251, 174, 59760, 64832], [660, "10200", 239, 166, 59760, 64864], [673, "10400", 242, 168, 59760, 64912], [687, "10600", 251, 172, 59792, 64912], [701, "10800", 239, 166, 59808, 64912], [715, "11000", 240, 167, 59808, 64912], [728, "11200", 251, 174, 59808, 64912], [741, "11400", 255, 176, 59808, 64928], [755, "11600", 250, 173, 59808, 64928], [769, "11800", 239, 166, 59824, 64928], [782, "12000", 245, 170, 59840, 64944], [796, "12200", 239, 166, 59856, 64960], [810, "12400", 242, 168, 59856, 64960], [824, "12600", 239, 166, 59856, 64960], [838, "12800", 242, 168, 59856, 64992], [850, "idle-10", 7, 14, 59856, 64992], [860, "idle-20", 7, 14, 59856, 64992], [870, "idle-30", 7, 14, 59856, 64992], [880, "idle-40", 7, 14, 59856, 64992], [890, "idle-50", 7, 14, 59856, 64992], [900, "idle-60", 7, 14, 59856, 64992]],point=document.querySelector('input'),last=rows[69][0],x=r=>60+880*r[0]/last;
+function draw(){
+ const i=+point.value,r=rows[i];
+ document.querySelector('output').textContent=(i<64?r[1]+' обменов':'Простой '+r[1].slice(5)+' с')+' · '+r[0]+' с';
+ document.querySelectorAll('section').forEach((el,k)=>{
+ const c=k?2:4,div=k?1:1024,step=k?100:10,top=Math.ceil(Math.max(...rows.flatMap(t=>t.slice(c,c+2)))/div/step)*step;
+ const y=v=>164-146*v/div/top;
+ el.querySelector('b').innerHTML='Xray '+(r[c]/div).toFixed(k?0:1)+' &nbsp; <i>sing-box '+(r[c+1]/div).toFixed(k?0:1)+'</i>';
+ const svg=el.querySelector('svg');
+ let html='<rect x="'+x(rows[63])+'" y="12" width="'+(940-x(rows[63]))+'" height="152" fill="#143344"/>';
+ for(let a=0;a<=4;a++){
+ let z=164-a*36.5;
+ html+='<path stroke="#20384c" d="M60 '+z+'H940"/><text x="50" y="'+(z+4)+'" text-anchor="end">'+Math.round(a*top/4)+'</text>';
+ }
+ for(let a=0;a<=last;a+=120)html+='<text x="'+(60+880*a/last)+'" y="188" text-anchor="middle">'+a+'</text>';
+ for(let j=0;j<2;j++){
+ let color=j?'#38dbc1':'#00e5ff';
+ html+='<polyline stroke="'+color+'" stroke-width="2.5" fill="none" points="'+rows.map(t=>x(t)+','+y(t[c+j])).join(' ')+'"/><circle cx="'+x(r)+'" cy="'+y(r[c+j])+'" r="5" fill="'+color+'"/>';
+ }
+ svg.innerHTML=html+'<path stroke="#d3edf9" stroke-dasharray="3 4" d="M'+x(r)+' 10V164"/>';
+ svg.onpointermove=e=>{let pos=(e.clientX-svg.getBoundingClientRect().left)*960/svg.clientWidth;let n=rows.reduce((best,t,a)=>Math.abs(x(t)-pos)<Math.abs(x(rows[best])-pos)?a:best,0);if(n!==i){point.value=n;draw()}};
+ });
+}
+point.oninput=draw;draw();
+</script></html>
