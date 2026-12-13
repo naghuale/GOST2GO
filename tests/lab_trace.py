@@ -1,8 +1,9 @@
 """Count only lab IDs. Parse classic pcap in memory, never publish payloads."""
-import signal, struct, subprocess, threading
+import collections, signal, struct, subprocess, threading
 
 class Trace:
     def __init__(self, iface, expression, marker):
+        self.events=collections.defaultdict(list)
         self.tuples={}
         self.ids=[set(),set()]
         self.echo=[set(),set()]
@@ -24,6 +25,19 @@ class Trace:
                 size=struct.unpack('<IIII',rec)[2]
                 assert size<=65535
                 packet=stream.read(size)
+                if self.marker is None:
+                    # Only unique synthetic IDs, no payloads or client addresses retained.
+                    pos=packet.find(b'\x04leak\x04test\x03g2g\0')
+                    if pos>=12:
+                        ident=int.from_bytes(packet[pos-12:pos-10],'big')
+                        reply=packet[pos-10]==129
+                    else:
+                        pos=packet.find(b'G2UDP202')
+                        if pos<0: continue
+                        ident=int.from_bytes(packet[pos+8:pos+10],'big')
+                        reply=packet[pos+10:pos+11] in (b'A',b'B')
+                    self.events[ident].append('R' if reply else 'Q')
+                    continue
                 if len(packet)>44 and header[20:24]==bytes(4):
                     ip=packet[4:]
                     v=ip[0]>>4

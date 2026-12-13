@@ -18,6 +18,9 @@ class Echo(socketserver.BaseRequestHandler):
 
 class Load:
     def __init__(self):
+        self.received={}
+        self.sent={}
+        self.udp=collections.Counter()
         self.auxiliary=[]
         self.slow=b'A'
         self.dns=collections.Counter()
@@ -74,10 +77,11 @@ class Load:
             time.sleep(.1)
         assert (Path.home()/'pair-marker').exists()
         if self.auxiliary:
-            from smart_load import dns
+            from smart_load import datagrams
+            self.start_time=time.monotonic()
             for ip in targets:
-                for isolated in (True,False):
-                    t=threading.Thread(target=dns,args=(self,ip,isolated),daemon=True)
+                for mode in range(3):
+                    t=threading.Thread(target=datagrams,args=(self,ip,mode),daemon=True)
                     self.threads.append(t)
                     t.start()
         for ip in targets*2:
@@ -108,6 +112,9 @@ class Load:
             server.shutdown()
             server.server_close()
         if self.auxiliary:
+            from smart_load import report
+            report(self)
+            print('UDP totals',dict(self.udp))
             print('DNS automatic control',dict(self.automatic_dns))
             assert all(self.automatic_dns[tag,ip]>0 for tag in (b'A',b'B') for ip in targets)
             assert not any(key==b'corrupt' for key,ip in self.automatic_dns)

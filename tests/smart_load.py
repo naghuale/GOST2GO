@@ -28,11 +28,17 @@ class Datagram(socketserver.BaseRequestHandler):
         if data[4:8]==bytes.fromhex('2112a442') and len(data)==20:
             self.server.load.stun[self.server.tag]+=1
             reply=bytes([1,1])+data[2:]
+        elif data.startswith(b'G2UDP202'):
+            reply=data[:10]+self.server.tag+data[11:]
         elif data[12:22]==b'\x04leak\x04test':
             family=data[-4:-2]
             address=bytes([192,0,2,self.server.tag[0]]) if family==b'\0\1' else bytes.fromhex('20010db8')+bytes(11)+self.server.tag
             reply=data[:2]+bytes.fromhex('81800001000100000000')+data[12:]+bytes.fromhex('c00c')+family+bytes.fromhex('00010000000000')+bytes([len(address)])+address
         else: return
+        if len(data)!=20:
+            ident=int.from_bytes(data[8:10] if data.startswith(b'G2UDP202') else data[:2],'big')
+            with self.server.load.lock:
+                self.server.load.received.setdefault(ident,[]).append(self.server.tag)
         sock.sendto(reply,self.client_address)
 
 def attach(load,tag,match):
@@ -47,25 +53,52 @@ def attach(load,tag,match):
     def rule(ips,port,service):
         return dict(ip_cidr=ips,port=port,action='route',outbound='echo',
                     override_address='127.0.0.1',override_port=service.server_address[1])
-    return [rule(['127.0.0.1/32'],24444,web),rule(['127.0.0.1/32'],3478,udp),rule(match,53,udp)]
+    return [dict(rule(match,443,udp),network='udp'),rule(['127.0.0.1/32'],24444,web),rule(['127.0.0.1/32'],3478,udp),rule(match,53,udp)]
 
-def dns(load,ip,isolated):
-    counter=load.dns if isolated else load.automatic_dns
-    port=31000 if ':' in ip else 26000
-    family=socket.AF_INET6 if ':' in ip else socket.AF_INET
+def datagrams(load,ip,mode):
+    v6=':' in ip
+    family=socket.AF_INET6 if v6 else socket.AF_INET
+    base=(mode*2+int(v6)+1)*6000
+    count=0
     while not load.stopped.wait(.25):
-        q=os.urandom(2)+bytes.fromhex('01000001000000000000')+b'\x04leak\x04test\0\0'+bytes([28 if ':' in ip else 1])+b'\0\1'
-        port+=1
+        count+=1
+        assert count<6000
+        ident=base+count
+        token=ident.to_bytes(2,'big')
+        if mode==2:
+            q=b'G2UDP202'+token+b'-'+os.urandom(117)
+        else:
+            q=token+bytes.fromhex('01000001000000000000')+b'\x04leak\x04test\x03g2g\0\0'+bytes([28 if v6 else 1])+b'\0\1'
+        when=time.monotonic()
         with socket.socket(family,socket.SOCK_DGRAM) as sock:
-            if isolated:
-                sock.bind(('::' if ':' in ip else '0.0.0.0',port))
             try:
+                if mode==1:
+                    sock.bind(('::' if v6 else '0.0.0.0',(31000 if v6 else 26000)+count))
                 sock.settimeout(1)
-                sock.connect((ip,53))
+                sock.connect((ip,443 if mode==2 else 53))
                 sock.send(q)
                 reply=sock.recv(512)
-                key=reply[-1:] if reply[:2]==q[:2] and reply[12:len(q)]==q[12:] and reply[-1:] in (b'A',b'B') else b'corrupt'
+                if mode==2:
+                    key=reply[10:11] if reply[:10]==q[:10] and reply[11:]==q[11:] else b'corrupt'
+                else:
+                    key=reply[-1:] if reply[:2]==token and reply[12:len(q)]==q[12:] else b'corrupt'
+                if key not in (b'A',b'B'): key=b'corrupt'
             except OSError:
                 key=b'failed'
-                print('DNS miss',ip,'isolated' if isolated else 'automatic',sock.getsockname()[1])
-        with load.lock: counter[key,ip]+=1
+        with load.lock:
+            (load.automatic_dns,load.dns,load.udp)[mode][key,ip]+=1
+            load.sent[ident]=(mode,ip,key,when)
+
+
+def report(load):
+    import collections
+    stats=collections.Counter()
+    for ident,(mode,ip,key,when) in load.sent.items():
+        seen=load.received.get(ident,[])
+        status='ok' if seen==[key] else ('no-server' if not seen else 'no-client') if key==b'failed' else 'invalid'
+        stats[mode,status]+=1
+        if status!='ok':
+            print('LOSS',ident,mode,ip,seen,status,round(when-load.start_time,3))
+    print('DATAGRAM results',dict(stats))
+    assert all(stats[m,'invalid']==0 for m in range(3))
+    assert all(load.udp[tag,ip]>0 for tag in (b'A',b'B') for ip in load.gaps)
