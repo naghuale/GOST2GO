@@ -612,6 +612,22 @@ struct FullTunPanel: View {
             .background(NexusTheme.accent.opacity(0.055),in:RoundedRectangle(cornerRadius:10))
     }
 
+    private var confirmation: Text {
+        if let plan = model.fallback, plan.guarded {
+            let notice: String = uiText("PF permits both server endpoints until TUN stops.")
+            let other: String = plan.backup ?? "—"
+            return Text(verbatim:"\(notice) \(plan.primary) ⇄ \(other)")
+        } else if model.requestGuard {
+            return Text("Enable temporary PF rules for all apps? If a core fails, use Emergency recovery to restore direct access.")
+        } else { return Text("Temporary system routes affect all apps. Stop TUN to release them and verify previous paths.") }
+    }
+
+    private var startDisabled: Bool {
+        let missingGuard = model.fallback?.guarded == true && !model.requestGuard
+        let conflict = gate.ready && model.applicationRules.values.contains("ASK")
+        return missingGuard || model.tun || gate.starting || conflict
+    }
+
     var body: some View {
         VStack(alignment:.leading, spacing:16) {
             tunHeader
@@ -620,7 +636,7 @@ struct FullTunPanel: View {
             Divider()
             HStack {
                 Button("Check locally"){ model.command("tun","preflight") }.disabled(model.tun)
-                Button("Start Full TUN…"){ model.confirmFull=true }.disabled((model.fallback?.guarded == true && !model.requestGuard) || model.tun || gate.starting || (gate.ready && model.applicationRules.values.contains("ASK")))
+                Button("Start Full TUN…"){ model.confirmFull=true }.disabled(startDisabled)
                 Spacer()
                 Button("Stop TUN…"){ model.command("tun","stop") }
             }
@@ -628,12 +644,6 @@ struct FullTunPanel: View {
         .alert("Route public traffic through Xray?",isPresented:$model.confirmFull) {
             Button("Start Full TUN…"){ gate.launchTUN(model) }
             Button("Cancel",role:.cancel){}
-        } message: {
-            if let plan = model.fallback, plan.guarded {
-                Text(uiText("PF permits both server endpoints until TUN stops.") + " " + plan.primary + " ⇄ " + (plan.backup ?? "—"))
-            } else if model.requestGuard {
-                Text("Enable temporary PF rules for all apps? If a core fails, use Emergency recovery to restore direct access.")
-            } else { Text("Temporary system routes affect all apps. Stop TUN to release them and verify previous paths.") }
-        }
+        } message: { confirmation }
     }
 }
