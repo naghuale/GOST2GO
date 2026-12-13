@@ -98,7 +98,7 @@ def report(load):
         status='ok' if seen==[key] else ('no-server' if not seen else 'no-client') if key==b'failed' else 'invalid'
         stats[mode,status]+=1
         if status!='ok':
-            print('LOSS',ident,mode,ip,seen,status,round(when-load.start_time,3))
+            print('LOSS',ident,mode,ip,seen[:3],status,round(when-load.start_time,3))
     print('DATAGRAM results',dict(stats))
     assert all(stats[m,'invalid']==0 for m in range(3))
     assert all(load.udp[tag,ip]>0 for tag in (b'A',b'B') for ip in load.gaps)

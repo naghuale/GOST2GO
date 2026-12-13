@@ -21,6 +21,15 @@ with patch.object(tun.subprocess,'check_output',side_effect=snapshot),patch.obje
     assert tun.tunnel_addresses(False,set())==['198.19.255.253/32']
     config=tun.full_config('1.1.1.1')
     net=config['inbounds'][0]
+    assert config['outbounds'][0]['inet4_bind_address']=='127.0.0.1'
+    import engine
+    for host in ('127.0.0.1','192.0.2.42','::1','example.org'):
+        ob=dict(protocol='socks',settings=dict(servers=[dict(address=host)]))
+        engine.bind_local_socks(ob)
+        assert ob.get('sendThrough')==('127.0.0.1' if host=='127.0.0.1' else None)
+        ob['sendThrough']='192.0.2.2'
+        engine.bind_local_socks(ob)
+        assert ob['sendThrough']=='192.0.2.2'
     assert net['udp_mapping']=='address_and_port_dependent'
     assert net['interface_name']=='utun9'
     assert net['address']==['203.0.113.253/32','fd51:2ab3:af09::1/128']

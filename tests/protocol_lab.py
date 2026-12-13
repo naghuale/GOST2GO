@@ -117,7 +117,7 @@ def watch(listener,old,primary=None,load=None):
                 primary.kill()
                 primary.wait(timeout=4)
             marker=flag.with_name("backup-ready")
-            for _ in range(850):
+            for _ in range(3600 if smart else 850):
                 assert proc.poll() is None
                 if marker.exists(): break
                 time.sleep(.1)

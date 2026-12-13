@@ -18,6 +18,8 @@ def full_config(endpoint):
     if len(endpoints)>2 or endpoints != endpoint.split(','):
         raise ValueError('Expected one or two distinct public IPs')
     config = make_config(endpoints[0],dual=True)
+    # The TUN relay always talks to the IPv4 SOCKS listener on loopback.
+    config['outbounds'][0]['inet4_bind_address']='127.0.0.1'
     routes = list(map(ipaddress.ip_network, ('0.0.0.0/0','2000::/3')))
     for hole in map(ipaddress.ip_network, (*EXCLUDED,*endpoints)):
         parent = next((net for net in routes if net.version == hole.version and hole.subnet_of(net)),None)

@@ -140,9 +140,11 @@ def stop(k):
     pid=process(k)
     if pid:
         os.kill(pid,signal.SIGTERM)
-        for _ in range(40):
-            if not process(k):break
-            time.sleep(.1)
+        deadline=time.monotonic()+4
+        delay=.002
+        while process(k) and time.monotonic()<deadline:
+            time.sleep(delay)
+            delay=min(.1,delay*2)
         check(not process(k),'Process did not stop')
         (ROOT/k/'process.json').unlink(missing_ok=True)
     elif running(k)[0]:call('/bin/launchctl','bootout',domain+'/'+label(k))
@@ -160,6 +162,14 @@ def start_direct(k,args,exe):
     except Exception:
         if child.poll() is None:child.terminate()
         raise
+def bind_local_socks(outbound):
+    # Keep both ends of a local SOCKS relay in the same IPv4 bind namespace.
+    if outbound.get('protocol') != 'socks' or 'proxySettings' in outbound:
+        return
+    servers=outbound.get('settings',{}).get('servers',[])
+    if len(servers)==1 and servers[0].get('address')=='127.0.0.1':
+        outbound.setdefault('sendThrough','127.0.0.1')
+
 def start(k,v,validated=None):
     exe=validated or validate(k,v)
     if k==XR:
@@ -191,6 +201,7 @@ def start(k,v,validated=None):
         outputs = cfg.get('outbounds', [])
         if len(outputs) == 1 and 'routing' not in cfg and outputs[0].get('protocol') in ('http','socks','vless','trojan','vmess','shadowsocks'):
             outputs[0].setdefault('tag', 'proxy')
+            bind_local_socks(outputs[0])
         if policy.exists():
             rule=json.loads(policy.read_text())
             check(len(cfg['outbounds'])==1 and 'routing' not in cfg,'Requires an imported profile')

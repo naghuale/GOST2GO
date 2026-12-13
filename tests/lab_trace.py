@@ -36,7 +36,9 @@ class Trace:
                         if pos<0: continue
                         ident=int.from_bytes(packet[pos+8:pos+10],'big')
                         reply=packet[pos+10:pos+11] in (b'A',b'B')
-                    self.events[ident].append('R' if reply else 'Q')
+                    events=self.events[ident]
+                    if len(events)<8: events.append('R' if reply else 'Q')
+                    elif len(events)==8: events.append('+')
                     continue
                 if len(packet)>44 and header[20:24]==bytes(4):
                     ip=packet[4:]

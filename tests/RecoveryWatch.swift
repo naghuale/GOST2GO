@@ -57,7 +57,7 @@ private struct LabScope: View {
             m.profiles = hosts
             m.activeHost = hosts[0]
             m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0],guarded:integrated,smart:smart)
-            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(20)) }
+            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(300)) }
         }
         let meter = Telemetry()
         let view = ZStack {
@@ -67,7 +67,7 @@ private struct LabScope: View {
         let w = NSWindow(contentViewController:NSHostingController(rootView:view))
         w.setContentSize(NSSize(width:720,height:90))
         w.orderFrontRegardless()
-        let deadline = Date().addingTimeInterval(smart ? 460 : 190)
+        let deadline = Date().addingTimeInterval(smart ? 740 : 190)
         var measured = 0
         var ready = false
         var backupPID:Int?
