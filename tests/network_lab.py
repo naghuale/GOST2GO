@@ -81,16 +81,25 @@ def kill(p):
     if p.poll() is None: p.kill()
     p.wait(timeout=4)
 
+received=set()
+ports=set()
 def exchange(n):
     ip=ips[n%2]
-    data=query if n%4<2 else os.urandom(256)
+    data=struct.pack("!H",n)+query[2:] if n%4<2 else os.urandom(256)
     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
                        socket.SOCK_DGRAM if n%4<2 else socket.SOCK_STREAM) as s:
         s.settimeout(4)
         s.connect((ip,53 if n%4<2 else 443))
+        key=(ip,s.getsockname()[1])
+        reused=key in ports
+        if n%4<2: ports.add(key)
         s.sendall(data)
         expected=data[:2]+b'\x81\x80'+data[4:] if n%4<2 else data
-        assert s.recv(1024)==expected
+        try:
+            assert s.recv(1024)==expected
+        except socket.timeout:
+            print("timeout",n,"port reused",reused,"at responder",n in received)
+            raise
 
 def experiment():
     import socketserver,threading
@@ -100,6 +109,7 @@ def experiment():
     class UDP(socketserver.BaseRequestHandler):
         def handle(self):
             data,s=self.request
+            received.add(int.from_bytes(data[:2],"big"))
             s.sendto(data[:2]+b'\x81\x80'+data[4:],self.client_address)
     tcp=socketserver.ThreadingTCPServer((local,0),TCP)
     udp=socketserver.UDPServer((local,tcp.server_address[1]),UDP)
@@ -134,15 +144,16 @@ def experiment():
     def sample(i):
         time.sleep(.025)
         try:
-            exchange(i)
+            exchange(i+1000)
         except (OSError,AssertionError) as e:
             return (ips[i%2],'DNS' if i%4<2 else 'TCP',type(e).__name__)
     errors=collections.Counter()
     t=time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for j in range(4):
-            errors.update(e for e in pool.map(sample,range(200)) if e)
+            errors.update(e for e in pool.map(sample,range(j*200,(j+1)*200)) if e)
             print('exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
+    print('DNS unique at responder',len([i for i in received if i>=1000]))
     print('seconds',round(time.monotonic()-t,2),'errors',errors)
     assert not observe()
     kill(x)
