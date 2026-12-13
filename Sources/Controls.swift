@@ -218,7 +218,7 @@ final class ControlModel: ObservableObject {
             guard let plan = fallback, plan.id == planID, plan.hosts.contains(version),
                   plan.guarded == tun, action == (tun ? "guard-switch" : "switch-profile") else { return }
         } else if action == "guard-switch" { return }
-        if key == "tun" && action != "preflight" && !(action == "guard" && fallback?.guarded == true) {
+        if key == "tun" && !["preflight","inspect"].contains(action) && !(action == "guard" && fallback?.guarded == true) {
             fallback = nil
         }
         if automatic {
@@ -252,7 +252,7 @@ final class ControlModel: ObservableObject {
         } else { restored = false }
         let secret=edit ?? (action=="profile" ? link : nil)
         if action=="profile" {link=""}
-        let reserve = action == "guard" && fallback?.guarded == true ? fallback?.backup : nil
+        let reserve = (action == "guard" || action == "preflight") && fallback?.guarded == true ? fallback?.backup : nil
         let iface=asks ? version : tunName, alternate=fullRequest ? policy : other, process=appName, direction=inverse ? "1":"0"
         let address=target, pin=engines["sing-box"]?.pin ?? ""
         if key=="xray" { connection.begin(automatic ? "restart" : action) }
@@ -281,7 +281,7 @@ final class ControlModel: ObservableObject {
                     var destination = address, owner = process, parameter = direction
                     if ["full","guard","preflight"].contains(action) {
                         let check = helper.deletingLastPathComponent().appendingPathComponent("full_tun.py")
-                        let parts = try invoke("/usr/bin/python3",["-I",check.path,pin,action,iface] + (reserve.map { [$0] } ?? []),input:alternate).split(separator:" ")
+                        let parts = try invoke("/usr/bin/python3",["-I",check.path,pin,reserve == nil ? action : "guard",iface] + (reserve.map { [$0] } ?? []),input:alternate).split(separator:" ")
                         guard parts.count == 3 else { throw CocoaError(.fileReadCorruptFile) }
                         destination = String(parts[0])
                         owner = String(parts[1])
@@ -574,7 +574,14 @@ struct FullTunPanel: View {
             if model.requestGuard && model.applicationRules.values.contains("DIRECT") {
                 Text("Remove DIRECT rules before enabling Kill Switch").foregroundStyle(.orange)
             }
-            Label("Start Xray with one public server IP, UDP and default routing. Restore System Proxy first.",systemImage:"shield")
+            if let plan = model.fallback, plan.guarded {
+                Label(plan.primary + " ⇄ " + (plan.backup ?? "—"),systemImage:"shield.lefthalf.filled")
+                    .foregroundStyle(NexusTheme.accent).textSelection(.enabled)
+                Text("Two distinct public IPs required. Both service ports remain reachable until TUN stops.")
+                    .foregroundStyle(.orange).fixedSize(horizontal:false,vertical:true)
+            } else {
+                Label("Start Xray with one public server IP, UDP and default routing. Restore System Proxy first.",systemImage:"shield")
+            }
             VStack(alignment:.leading,spacing:10) {
                 if !model.guardPending {
                     Toggle(isOn:$model.requestGuard) {
@@ -601,7 +608,7 @@ struct FullTunPanel: View {
             Divider()
             HStack {
                 Button("Check locally"){ model.command("tun","preflight") }.disabled(model.tun)
-                Button("Start Full TUN…"){ model.confirmFull=true }.disabled(model.tun || gate.starting || (gate.ready && model.applicationRules.values.contains("ASK")))
+                Button("Start Full TUN…"){ model.confirmFull=true }.disabled((model.fallback?.guarded == true && !model.requestGuard) || model.tun || gate.starting || (gate.ready && model.applicationRules.values.contains("ASK")))
                 Spacer()
                 Button("Stop TUN…"){ model.command("tun","stop") }
             }
@@ -610,7 +617,9 @@ struct FullTunPanel: View {
             Button("Start Full TUN…"){ gate.launchTUN(model) }
             Button("Cancel",role:.cancel){}
         } message: {
-            if model.requestGuard {
+            if let plan = model.fallback, plan.guarded {
+                Text(uiText("PF permits both server endpoints until TUN stops.") + " " + plan.primary + " ⇄ " + (plan.backup ?? "—"))
+            } else if model.requestGuard {
                 Text("Enable temporary PF rules for all apps? If a core fails, use Emergency recovery to restore direct access.")
             } else { Text("Temporary system routes affect all apps. Stop TUN to release them and verify previous paths.") }
         }

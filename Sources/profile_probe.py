@@ -136,6 +136,9 @@ def main():
         exe = engine.verified('xray', pin)
     except Exception:
         raise Failure('core') from None
+    if sys.argv[1:] == ['guarded']:
+        from full_tun import verify_pair
+        verify_pair(raw)
     return measure(raw, exe, lambda: stopping or parent <= 1 or os.getppid() != parent)
 
 

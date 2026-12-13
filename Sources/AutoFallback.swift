@@ -51,7 +51,7 @@ struct FallbackPlan: Equatable {
             if !returning { graph.track("Auto Fallback","HTTPS × 2",.connect,failed:true) }
             let candidates = returning ? [primary] : hosts.filter { $0 != model.activeHost }
             for name in candidates {
-                let check = await ProfileChecks.check(home:model.home,name:name,protected:false,process:Process())
+                let check = await ProfileChecks.check(home:model.home,name:name,protected:false,process:Process(),guarded:guarded)
                 guard valid(model,network,revision) else { return }
                 if returning {
                     recovered = check.passed ? recovered + 1 : 0

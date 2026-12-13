@@ -66,7 +66,7 @@ struct ProfilesView: View {
                 profileHeaderTitle
                 if let plan = model.fallback {
                     Button { model.fallback = nil } label: {
-                        Label(uiText(plan.guarded && !model.tun ? "Start guarded TUN" : model.activeHost == plan.primary ? "Primary" : "Backup"),systemImage:"stop.circle.fill")
+                        Label(uiText(plan.guarded && !model.tun ? "Waiting for TUN" : model.activeHost == plan.primary ? "Primary" : "Backup"),systemImage:"stop.circle.fill")
                     }.foregroundStyle(NexusTheme.signal).help(uiText("Stop monitoring") + " · " + plan.group)
                 }
                 Spacer()

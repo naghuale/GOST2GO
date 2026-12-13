@@ -138,7 +138,7 @@ struct ProfileMeasurement: Decodable {
         return result.passed ? .mint : .red
     }
 
-    nonisolated static func check(home: URL, name: String, protected: Bool, process: Process) async -> ProfileMeasurement {
+    nonisolated static func check(home: URL, name: String, protected: Bool, process: Process, guarded: Bool = false) async -> ProfileMeasurement {
         guard let script = Bundle.main.path(forResource: "profile_probe", ofType: "py") else { return .failed("local") }
         let worker = Task.detached(priority: .utility) { () -> ProfileMeasurement in
             guard !Task.isCancelled,
@@ -146,7 +146,7 @@ struct ProfileMeasurement: Decodable {
             else { return .failed("access") }
             let input = Pipe(), output = Pipe()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            process.arguments = ["-I", "-B", script]
+            process.arguments = ["-I", "-B", script] + (guarded ? ["guarded"] : [])
             process.standardInput = input
             process.standardOutput = output
             process.standardError = FileHandle.nullDevice

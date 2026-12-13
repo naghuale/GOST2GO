@@ -34,7 +34,7 @@ struct ConnectionManager {
     mutating func begin(_ action:String) {
         switch action {
         case "start": pending = .starting
-        case "restart", "switch-profile", "deny", "allow": pending = .reconnecting
+        case "restart", "switch-profile", "guard-switch", "deny", "allow": pending = .reconnecting
         case "stop": pending = .stopping
         default: return
         }
