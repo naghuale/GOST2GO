@@ -1,5 +1,5 @@
 """Private test clients and tagged destinations. No host configuration changes."""
-import asyncio, collections, os, resource, ssl, time
+import sys, asyncio, collections, os, resource, ssl, time
 from pathlib import Path
 import websockets
 from h2.config import H2Configuration
@@ -9,7 +9,8 @@ from h2.events import DataReceived, StreamEnded, ResponseReceived, ConnectionTer
 HOST='127.0.0.1'
 IPS=('192.0.2.42','2001:db8:1::42')
 KINDS=('TCP','WSS','H2')
-N=216
+N=int(sys.argv[1])
+assert N in (216,500)
 SIZE=1024
 live={}
 stats=collections.defaultdict(collections.Counter)
@@ -120,6 +121,7 @@ async def worker(i,tls):
                         counts['reconnected']+=1
                         gaps[group]=max(gaps[group],now-last)
                 assert reply[:1]==tag
+                if last is not None: gaps[group]=max(gaps[group],now-last)
                 live[i]=(tag,now)
                 last=now
                 longest[group]=max(longest[group],now-first)
@@ -165,26 +167,31 @@ async def main():
             servers.append(server)
     tasks=[asyncio.create_task(worker(i,tls)) for i in range(N)]
     path=''
+    checkpoint=None
     start=time.monotonic()
     while not Path('streams-stop').exists():
         assert not fatal,fatal[:4]
         assert all(not t.done() for t in tasks)
         now=time.monotonic()
-        tags={tag for tag,stamp in live.values() if now-stamp<3}
-        if len(live)==N and len(tags)==1 and all(now-stamp<3 for _,stamp in live.values()):
-            tag=next(iter(tags)).decode()
-            if not path.endswith(tag):
-                path+=tag
-                print('STREAM simultaneous',N,path,round(now-start,2),flush=True)
+        phase='ABABA'[:len(path)+1]
+        if phase!=path and Path('check-'+phase).exists():
+            if checkpoint is None: checkpoint=now
+            if len(live)==N and all(tag==b'A' and stamp>=checkpoint and now-stamp<3 for tag,stamp in live.values()):
+                path=phase
+                checkpoint=None
+                print('STREAM simultaneous pinned A',N,path,round(now-start,2),flush=True)
                 Path('streams-'+path).touch()
         await asyncio.sleep(.1)
+    assert len(live)==N
     stopping.set()
     await asyncio.gather(*tasks)
     for server in servers: server.close()
     for group in KINDS:
         print('STREAM report',group,dict(stats[group]),'longest',round(longest[group],2),
-              'max recovery gap',round(gaps[group],3),flush=True)
+              'max echo interval',round(gaps[group],3),flush=True)
     assert not fatal and path=='ABABA', (fatal[:4],path)
-    assert all(longest[g]>110 and stats[g]['echo']>10000 for g in KINDS)
+    assert sum(stats[g]['sessions'] for g in KINDS)==N
+    assert all(not stats[g]['breaks'] and not stats[g]['open_failed'] for g in KINDS)
+    assert all(longest[g]>580 and stats[g]['echo']>10000 for g in KINDS)
 
 asyncio.run(main())

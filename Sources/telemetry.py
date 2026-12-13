@@ -1,5 +1,5 @@
 """Read only the managed SOCKS inbound. Never aggregate both cores."""
-import ipaddress
+import ipaddress, time, os
 import json
 from pathlib import Path
 import re
@@ -151,6 +151,15 @@ def read(expected_session=None, path=engine.ROOT/'session.json'):
             [exe, 'api', 'statsquery', '-s', address, '-t', '1', '-pattern', PREFIX],
             timeout=2, env={'NO_PROXY': '*'}, text=True)
         data = counters(json.loads(output))
+        try:
+            extra=json.loads((engine.ROOT/'handoff-stats.json').read_bytes())
+            if 0 <= time.time()-extra['stamp'] < 2:
+                os.kill(extra['pid'],0)
+                for key in ('rx','tx'):
+                    if type(extra[key]) is int and 0<=extra[key]<2**63:
+                        data[key]+=extra[key]
+        except (OSError,KeyError,ValueError,TypeError,OverflowError):
+            pass
         data['canProbe'] = can_probe(cfg)
     return dict(data, session=session, viaChain=via_chain)
 

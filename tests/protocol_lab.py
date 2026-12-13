@@ -139,10 +139,8 @@ def watch(listener,old,primary=None,load=None):
 streams=smart and watcher
 
 def start_gate():
-    child=subprocess.Popen([sys.executable,'-IBu','-c',
-        'import asyncio,sys;sys.path.insert(0,sys.argv[1]);import udp_gate;'
-        'loop=asyncio.new_event_loop();server=loop.run_until_complete(udp_gate.serve(29082));'
-        'print("ready");loop.run_forever()',str(Path(udp_gate.__file__).parent)],stdout=subprocess.PIPE)
+    child=subprocess.Popen([sys.executable,'-IBu',Path(__file__).with_name('gate_driver.py')],
+                            stdin=subprocess.PIPE,stdout=subprocess.PIPE)
     assert child.stdout.readline()==b'ready\n'
     return child
 
@@ -207,8 +205,6 @@ def failover():
                     load.slow = b'B'
                     if streams:
                         load.crash(gate,engine.ROOT,watcher_app)
-                        gate=start_gate()
-                        print('STREAM handler restarted by driver',flush=True)
                     for step,tag in [(2,b'A'),(3,b'B')]:
                         flag=Path(os.environ['RUNNER_TEMP'])/('step-'+str(step))
                         deadline=time.monotonic()+210

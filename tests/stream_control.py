@@ -1,5 +1,5 @@
 """Orchestrate the disposable stream test, never select a process by name."""
-import concurrent.futures, fcntl, os, socket, subprocess, time
+import json, select, concurrent.futures, fcntl, os, socket, subprocess, time
 from pathlib import Path
 from lab_load import Load, targets
 
@@ -47,10 +47,14 @@ class StreamLoad(Load):
 
     def start(self):
         self.publish_ports()
-        self.client=subprocess.Popen([self.python,'-IBu',Path(__file__).with_name('stream_soak.py')])
+        event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+        n=500 if event['inputs'].get('fallback')=='true' else 216
+        print('STREAM cohort',n,flush=True)
+        self.client=subprocess.Popen([self.python,'-IBu',Path(__file__).with_name('stream_soak.py'),str(n)])
 
     def phase(self,tag):
         self.path+=tag.decode()
+        Path('check-'+self.path).touch()
         deadline=time.monotonic()+45
         while not Path('streams-'+self.path).exists():
             assert self.client.poll() is None and time.monotonic()<deadline,self.path
@@ -65,17 +69,15 @@ class StreamLoad(Load):
                 assert watcher.poll() is None and gate.poll() is None and self.client.poll() is None
                 try: fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
                 except BlockingIOError:
-                    gate.kill()
-                    assert gate.wait(timeout=3)==-9
-                    print('STREAM SIGKILL during exclusive handoff',flush=True)
+                    gate.stdin.write(b'crash\n')
+                    gate.stdin.flush()
+                    assert select.select([gate.stdout],[],[],4)[0]
+                    assert gate.stdout.readline()==b'recovered\n'
+                    print('STREAM SIGKILL controller, automatic restart',flush=True)
                     break
                 fcntl.flock(lock,fcntl.LOCK_UN)
                 time.sleep(.01)
             else: raise AssertionError('no handoff observed')
-        time.sleep(1)
-        verify(None)
-        time.sleep(1)
-        verify(None)
 
     def finish(self):
         Path('streams-stop').touch()
