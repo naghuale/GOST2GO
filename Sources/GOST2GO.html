@@ -1,0 +1,258 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>GOST2GO · Карта маршрутов</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 20%,#19303c,#061017 85%);color:#e2eef5;font:1cqw 'SF Mono',Menlo,monospace;display:grid;place-items:center;min-height:100vh}main{width:min(97vw,176vh);min-width:880px;container-type:inline-size;border:1px solid #38505d;border-radius:1cqw;overflow:hidden;background:#0b141c;box-shadow:0 2vw 5vw #0008}header,nav,footer,.row,.actions{display:flex;align-items:center}header,footer{background:linear-gradient(120deg,#1d303b,#15232d);height:2.2cqw;padding:0 1.4cqw;gap:.55cqw;font-size:.81cqw;color:#9eb5c2}i{width:.86cqw;height:.86cqw;border-radius:100%;background:#ff655c}i+i{background:#ffbd45}i+i+i{background:#44c860}header span,time{margin-left:auto}nav{background:#111f29;height:4.7cqw;padding:0 1.4cqw;border-block:1px solid #2d4352}strong,h1,h2,button,label{font-family:-apple-system,BlinkMacSystemFont,Arial,sans-serif}strong{font-size:1.55cqw;letter-spacing:-.05em}small{display:block;color:#89a2b1;font-size:.8cqw;margin-top:.18cqw}b{color:#65dfc2;font-weight:500}button{background:#192c38;color:#cae0eb;border:1px solid #365160;border-radius:.45cqw;cursor:pointer;padding:.65cqw .85cqw;font-size:.96cqw;font-weight:550;transition:.18s}button:hover,button:focus-visible{color:white;border-color:#50ecf8;background:#204351}#tabs{display:flex;height:100%;margin:auto}#tabs button{background:none;border:0;border-bottom:.2cqw solid transparent;border-radius:0;text-transform:uppercase;font-size:.92cqw;color:#abc0cc}#tabs .on{background:linear-gradient(transparent,#16bbce22);border-color:#4feaff;color:white;box-shadow:0 .4cqw .65cqw -.55cqw cyan}.badge{color:#69e8cb;background:#11403e;border:1px solid #29605e;border-radius:2cqw;font-size:.79cqw;padding:.24cqw .55cqw;margin-left:.5cqw}.stat{padding-inline:1cqw;border-left:1px solid #344854;line-height:1.55}.logo{width:3cqw;margin-right:.65cqw;filter:drop-shadow(0 0 .45cqw #00eaff77)}section{font-size:1cqw;height:45.8cqw;position:relative;background:linear-gradient(#263b494f 1px,transparent 1px),linear-gradient(90deg,#263b494f 1px,transparent 1px),radial-gradient(ellipse,#0e222c55,transparent 80%);background-size:3.5cqw 3.5cqw,3.5cqw 3.5cqw,auto;padding:1.45cqw}h1,h2{margin:0;font-size:1.26cqw;font-weight:550}h2{font-size:.87cqw;color:#b1c6d1;letter-spacing:.045em;font-weight:500}.row{justify-content:space-between}#map{display:block;width:100%;height:26cqw}svg text{font-family:Menlo,monospace}.glow{filter:drop-shadow(0 0 4px #23e6fa99)}.node{cursor:pointer}.node:hover rect{stroke:cyan}.bottom{display:grid;grid-template-columns:2fr 1fr 1fr;gap:.7cqw;height:13.6cqw}.panel,aside{border:1px solid #324a59;border-radius:.55cqw;background:linear-gradient(125deg,#162833,#101d28);overflow:hidden}.panel h2{padding:.68cqw .8cqw;border-bottom:1px solid #2b4250}.panel h2 span{float:right;color:#5de7d8}#log{padding:.65cqw .8cqw;font-size:.82cqw;line-height:1.7;color:#adc2cd;white-space:nowrap;overflow:hidden}.plot{width:100%;display:block;height:4.25cqw}footer{border-top:1px solid #304451}aside{position:absolute;left:15%;bottom:4.2cqw;width:34cqw;background:#15222efc;border-color:#ffac55;box-shadow:0 0 2cqw #ff962a32,0 1cqw 3cqw #02060bc9;font-size:.94cqw;line-height:1.65}aside h1{background:#f1982215;color:#ffbd72;border-bottom:1px solid #b57743;padding:.7cqw 1.1cqw;font-size:1.15cqw}aside h1 button{float:right;background:none;border:0;color:inherit;padding:0;font-size:1.25cqw}.inside{padding:1cqw 1.15cqw}.actions{gap:.65cqw;margin:.9cqw 0}.actions button{flex:1}.allow{background:#43e4ec;color:#052631;border-color:#82f9ff;box-shadow:0 0 1cqw #00d9ff38}.deny{background:#933948;border-color:#fa667c;color:white}label{color:#adc3d1;font-size:.91cqw}input{accent-color:#30d3da;vertical-align:middle}#page{position:absolute;inset:0;padding:2cqw;background:#0c1721;overflow:auto;z-index:2}#page .row{padding:1cqw;border-bottom:1px solid #293d49}#page h1{margin-bottom:1.5cqw}select,input[type=text]{background:#10232f;border:1px solid #406070;padding:.65cqw;color:white;font:inherit;border-radius:.4cqw}button:disabled{opacity:.5}#notice{color:#ffc07c} [hidden]{display:none!important}
+
+/* 0.4.4: preserve topology and cyan palette; improve focus and legibility. */
+body{background:#080f16;font-size:12px}
+main{width:98vw;min-width:0;border-radius:8px;box-shadow:none}
+header,footer{min-height:26px;font-size:max(10px,.81cqw)}
+header span{color:#ffd08a;font-weight:600;letter-spacing:.04em}
+nav{min-height:52px;background:#101d27}
+.badge{color:#ffd08a;background:#34291c;border-color:#856238;font-weight:650}
+small{color:#afc4d0;font-size:max(10px,.8cqw)}
+button{font-size:max(11px,.96cqw)}
+#tabs button{font-size:max(10px,.92cqw)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:2px solid #65eaff;outline-offset:2px}
+section{background-size:4cqw 4cqw,4cqw 4cqw,auto}
+.panel,aside{background:#12212c;border-color:#405b6b}
+.panel h2{color:#d0e0e9;font-weight:650}
+#log{color:#c2d3de;font-size:max(10px,.82cqw);overflow:auto}
+.glow,.logo{filter:none}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important}}
+</style>
+<main><header><i></i><i></i><i></i><span>СИМУЛЯТОР • НЕ УПРАВЛЯЕТ СЕТЬЮ</span></header>
+<nav><svg class="logo" viewBox="0 0 40 40"><circle cx="20" cy="20" r="15" stroke="#48edf6" stroke-width="3" stroke-dasharray="36 11" fill="none"/><path fill="#48edf6" d="M37 1L11 21H20L4 39L30 17H21Z"/></svg><div><strong>GOST2GO</strong><span class="badge">СИМУЛЯЦИЯ</span><small>NETWORK CONTROL  /  macOS</small></div><div id="tabs"></div><div class="stat"><small>ТУННЕЛЬ · DEMO</small><b>UTUN</b></div><div class="stat"><small>ЗАДЕРЖКА · DEMO</small><b>24 мс</b></div><div class="stat"><small>СКОРОСТЬ · DEMO</small>142 Мбит/с</div></nav>
+<section><div class="row"><div><h1>КАРТА МАРШРУТОВ</h1><small>🔒 Доверенный TLS  ·  🔓 HTTP  ·  ⚠ Ошибка сертификата  ·  ◌ Доверие неизвестно</small></div><button id="notice">△ Первый запрос · 1</button></div>
+<svg id="map" viewBox="0 0 1200 330"></svg><div class="bottom"><div class="panel"><h2>ЖУРНАЛ СОБЫТИЙ <span>DEMO</span></h2><div id="log"></div></div><div class="panel" id="g1"></div><div class="panel" id="g2"></div></div>
+<aside id="prompt"><h1>△ &nbsp; ПЕРВЫЙ ЗАПРОС <button id="close" aria-label="Свернуть">×</button></h1><div class="inside">Приложение &nbsp; Python &nbsp;·&nbsp; PID 4128<br>Назначение &nbsp; api.openai.com:443 &nbsp;·&nbsp; TLS 1.3<div class="actions"><button class="deny" id="deny">Блокировать</button><button class="allow" id="allow">Разрешить</button><button id="rule">Правило</button></div><label><input id="remember" type="checkbox" checked> Запомнить для Python и этого домена</label></div></aside><div id="page" hidden></div></section>
+<footer>GOST2GO &nbsp; / &nbsp; DEMO &nbsp; · &nbsp; ЯДРО <b>sing-box</b> &nbsp; · &nbsp; ПРОФИЛЬ <b id="profile">GOST HTTPS</b> &nbsp; · &nbsp; DNS <b>DoH</b><time></time></footer></main>
+<script>
+const $=id=>document.getElementById(id),names=['Telegram','Safari','Python','curl','Docker'],pid=[1420,8392,4128,10220,3291],hosts=['telegram.org','aoakros.com','api.openai.com','github.com','registry.docker.io'],colors=['#2da8da','#3489e2','#447aa4','#395564','#187ec4'],profiles=['GOST HTTPS','VLESS WS','Trojan','SOCKS5'],servers=['gt.aoakros.com','post.aoakros.com','sb.aoakros.com','localhost'],tabs=['Маршруты','Процессы','Правила','Трафик','Журнал','Профили','Захват'],rules=['PROXY','PROXY','ASK','PROXY','PROXY'],logs=['WARN   Python → api.openai.com · ожидает решения','FLOW   Telegram → telegram.org:443','FLOW   Safari → aoakros.com:443','DNS    github.com · DoH · 18 мс','FLOW   Docker → registry.docker.io:443','INFO   Профиль GOST HTTPS подключён','INFO   Таблица маршрутов загружена'];let selected=2,profile=0,pending=true,once='',view=0;
+function notifyAsk(){
+ const handler=window.webkit?.messageHandlers?.simAsk;
+ if(!handler)return;
+ $('prompt').hidden=true;
+ handler.postMessage(pending?{app:names[2]+' · PID '+pid[2],target:hosts[2]+':443'}:{});
+}
+const txt=(x,y,t,c='#dcebf3',s=13,a='start')=>'<text x="'+x+'" y="'+y+'" font-size="'+s+'" fill="'+c+'" text-anchor="'+a+'">'+t+'</text>';
+const addresses=['149.154.167.99','2.27.121.221','104.18.6.192','140.82.121.4',''];
+const countryByIP={"2.27.121.221":"DE","140.82.121.4":"GB","149.154.167.99":"GB","104.18.6.192":"US"};
+const flag=ip=>countryByIP[ip]?Array.from(countryByIP[ip],c=>String.fromCodePoint(c.charCodeAt(0)+127397)).join(''):'—';
+const localDefault='[Rule]\nIP-CIDR,2.27.121.221/32,DIRECT,no-resolve\nDOMAIN-SUFFIX,openai.com,ASK\nDOMAIN-SUFFIX,github.com,PROXY\nFINAL,PROXY';
+let config=localDefault;
+try{config=localStorage.getItem('g2g.config')||localDefault}catch{}
+function ipv4(s){let octets=s.split('.');return octets.length===4&&octets.every(x=>/^\d{1,3}$/.test(x)&&+x<256)?octets.reduce((a,b)=>a*256+Number(b),0):null}
+function parseRules(raw){
+ let active=false,lines=[];
+ raw.split(/\r?\n/).forEach((l,n)=>{
+ l=l.trim();if(l.startsWith('[')){active=l.toLowerCase()==='[rule]';return}
+ if(!active||!l||/^(#|;|\/\/)/.test(l))return;
+ let [type,key,value,opt,extra]=l.split(',').map(x=>x.trim());type=type.toUpperCase();
+ if(type==='FINAL'){if(value!==undefined)throw Error('Лишнее поле · '+(n+1));value=key;key=''}
+ if(!['DOMAIN','DOMAIN-SUFFIX','DOMAIN-KEYWORD','IP-CIDR','GEOIP','DST-PORT','RULE-SET','FINAL'].includes(type)||!['DIRECT','PROXY','REJECT','ASK'].includes(value)||extra!==undefined||(opt!==undefined&&opt!=='no-resolve')||(!key&&type!=='FINAL'))throw Error('Проверьте строку '+(n+1));
+ if(type==='IP-CIDR'&&(ipv4(key.split('/')[0])===null||!/^.+\/(?:[0-9]|[12][0-9]|3[0-2])$/.test(key)))throw Error('Неверная сеть · '+(n+1));
+ lines.push({type,key:key.toLowerCase(),value,no:n+1})
+ });
+ if(lines.at(-1)?.type!=='FINAL'||lines.filter(r=>r.type==='FINAL').length!==1)throw Error('Нужен один FINAL в конце [Rule]');
+ return lines
+}
+function matchRoute(lines,host,ip,port=443){
+ let skipped=false;
+ for(let {type,key,value,no} of lines){
+ if(type==='RULE-SET'){skipped=true;continue}
+ if(type==='GEOIP'&&!countryByIP[ip])skipped=true;
+ let [net,bits]=key.split('/');
+ if(type==='FINAL'||type==='DOMAIN'&&host===key||type==='DOMAIN-SUFFIX'&&(host===key||host.endsWith('.'+key))||type==='DOMAIN-KEYWORD'&&host.includes(key)||type==='DST-PORT'&&+key===port||type==='GEOIP'&&countryByIP[ip]?.toLowerCase()===key||type==='IP-CIDR'&&ipv4(ip)!==null&&Math.floor(ipv4(ip)/2**(32-bits))===Math.floor(ipv4(net)/2**(32-bits)))return {value,label:type+' #'+no+(skipped?' *':'')}
+ }}
+let matches=[];
+function applyLocal(){
+ let lines=parseRules(config);
+ matches=hosts.map((h,i)=>matchRoute(lines,h,addresses[i]));
+ matches.forEach((m,i)=>rules[i]=m.value);pending=rules[2]==='ASK';once='';$('prompt').hidden=!pending;notifyAsk();
+}
+function editor(p){
+ p.innerHTML='<div style="display:flex;justify-content:space-between"><h1>ЛОКАЛЬНЫЙ КОНФИГ</h1><button id="backMap">Карта →</button></div><p>Первое совпадение в [Rule] · симуляция без DNS-запросов · * пропущен RULE-SET или неизвестна страна</p><div style="display:grid;grid-template-columns:48% 50%;gap:2%"><div><textarea spellcheck="false" id="cfg" aria-label="Локальные правила" style="width:100%;height:28cqw;background:#07131c;border:1px solid #335364;color:#75efdc;font: .94cqw/1.7 Menlo,monospace;padding:1cqw"></textarea><p><button id="saveCfg" class="allow">Применить к карте</button> <button id="defaultCfg">Пример</button> <button id="loadCfg">Открыть .conf</button><input id="fileCfg" hidden type="file"></p><small id="cfgMsg"></small></div><div><h2>ПРЕДПРОСМОТР · ИЗВЕСТЕН IP / ТОЛЬКО ДОМЕН</h2><div id="preview"></div><p>DIRECT — без прокси после обработки TUN. Исключения tun-excluded-routes обходят интерфейс и могут отсутствовать в захвате.</p><small>🔒 TLS в демо · флаг по IP назначения · — нет геоданных</small></div></div>';
+ $('cfg').value=config;
+ function preview(){
+ $('preview').replaceChildren();$('cfgMsg').textContent='';
+ try{let lines=parseRules($('cfg').value);hosts.forEach((h,i)=>{
+ let a=matchRoute(lines,h,addresses[i]),b=matchRoute(lines,h,'');
+ let row=document.createElement('div');row.className='row';row.style.padding='.9cqw 0';
+ row.innerHTML='<span>'+flag(addresses[i])+' '+h+'<small>'+(addresses[i]||'IP неизвестен')+'</small></span>'+[a,b].map(x=>'<span style="color:'+(x.value==='DIRECT'?'#65dfc2':'#70dbff')+'">'+x.value+'<small>'+x.label+'</small></span>').join('');
+ $('preview').append(row)
+ });$('cfgMsg').textContent=lines.length+' правил · RULE-SET без загрузки · остальные секции не применяются';return true
+ }catch(e){$('cfgMsg').textContent=e.message;return false}}
+ $('cfg').oninput=preview;$('backMap').onclick=()=>openTab(0);
+ $('defaultCfg').onclick=()=>{$('cfg').value=localDefault;preview()};
+ $('loadCfg').onclick=()=>$('fileCfg').click();
+ $('fileCfg').onchange=async e=>{let f=e.target.files[0];if(!f)return;let text=await f.text();$('cfg').value='[Rule]\n'+(text.split(/^\s*\[Rule\]\s*$/im)[1]||'').split(/^\s*\[/m)[0].trim();preview()};
+ $('saveCfg').onclick=()=>{if(!preview())return;config=$('cfg').value;applyLocal();draw();try{localStorage.setItem('g2g.config',config);$('cfgMsg').textContent='Сохранено локально · карта обновлена'}catch{$('cfgMsg').textContent='Применено только на этот сеанс'}};preview()
+}
+
+applyLocal();
+function draw(){
+let out=txt(0,25,'ПРОЦЕССЫ / ПРИЛОЖЕНИЯ','#9db6c3',12)+txt(600,25,'ПУТЬ СОЕДИНЕНИЯ','#9db6c3',12,'middle')+txt(1014,25,'ЦЕЛЕВЫЕ ХОСТЫ','#9db6c3',12);
+let decision=once&&selected===2?once:rules[selected],block=['REJECT','ASK'].includes(decision),direct=decision==='DIRECT';
+function wire(x,y,X,Y,active,stop=false){let m=(X+x)/2,d='M'+x+' '+y+' C'+m+' '+y+' '+m+' '+Y+' '+X+' '+Y,c=active?(stop?'#f57283':'#55e9f4'):'#395d70';out+='<g class="'+(active?'glow':'')+'"><path d="'+d+'" stroke="'+c+'" stroke-width="'+(active?2.3:1.4)+'" fill="none"/><path fill="'+c+'" d="M'+X+' '+Y+'l-9 -4v8z"/>';if(active&&!stop&&!matchMedia('(prefers-reduced-motion: reduce)').matches)for(let k=0;k<3;k++)out+='<circle r="4" fill="#6efaff"><animateMotion dur="2.8s" begin="-'+k*.93+'s" repeatCount="indefinite" path="'+d+'"/></circle>';out+='</g>'}
+names.forEach((name,i)=>{let y=65+i*52,on=i===selected;wire(185,y,345,99,on,on&&block);wire(855,151,1014,y,on&&!block);for(let x of [0,1014])out+='<g class="node" data-index="'+i+'" transform="translate('+x+' '+(y-22)+')"><rect x="1" y="1" width="184" height="43" rx="6" fill="'+(on?'#193546':'#142530')+'" stroke="'+(on?'#4edce9':'#344e5e')+'"/><circle cx="23" cy="22" r="13" fill="'+(x?'#214052':colors[i])+'"/>'+txt(23,27,x?flag(addresses[i]):['➤','↗','Py','›_','▦'][i],'#e8ffff',x?20:14,'middle')+txt(45,19,x?hosts[i]:name,'#edfaff',x?11:12)+txt(45,34,x?(['ASK','REJECT'].includes(i===2&&once?once:rules[i])?'—':['◌ TLS','🔒 TLS','◌ TLS','⚠ TLS','🔓 HTTP'][i])+' · '+(i===2&&once?once:rules[i]):'PID '+pid[i],'#94adbc',10)+'</g>'});
+wire(405,99,570,151,!block);wire(630,151,795,151,!block);out+=txt(716,131,block?'':direct?'DIRECT':profile===3?'SOCKS5':'TLS · прокси','#73deed',12,'middle');
+[375,600,825].forEach((x,i)=>{let y=i?151:99;out+='<g transform="translate('+x+' '+y+')" stroke="#51e5ee" stroke-width="1.7" fill="#123041" class="glow"><path d="M0 -32L28 -16V16L0 32L-28 16V-16Z"/><path d="M0 -14L12 -7V7L0 14L-12 7V-7ZM-12 -7L0 0L12 -7M0 0V14" fill="none"/></g>'+txt(x,y+51,['macOS · utun',decision,block?(decision==='ASK'?'Ожидание':'Заблокировано'):direct?'Прямой выход':profiles[profile]][i],'#6de8ee',13,'middle')+txt(x,y+68,[names[selected],decision===matches[selected].value?matches[selected].label:'Решение',block?'':direct?'Без прокси':servers[profile]][i],'#afc6d4',12,'middle')});
+$('map').innerHTML=out;$('map').querySelectorAll('[data-index]').forEach(n=>n.onclick=()=>choose(+n.dataset.index));$('log').innerHTML=journal(7);$('profile').textContent=profiles[profile];$('notice').textContent=pending?'△ Первый запрос · 1':'↻ Повторить сценарий'}
+function choose(i){selected=i;$('prompt').hidden=true;openTab(0)}
+function journal(n){return logs.slice(0,n).map((l,i)=>'<div style="color:'+(l.startsWith('WARN')?'#ffc278':'#afc6d4')+'">17:32:'+String((59-i%60)).padStart(2,'0')+' &nbsp; '+l.replace('   ',' &nbsp; ')+'</div>').join('')}
+function chart(title,value,c){let pts=Array.from({length:94},(_,i)=>i*3+','+(43-Math.random()*12-Math.pow(Math.random(),5)*30)).join(' ');return '<h2>'+title+'<span>'+value+'</span></h2><svg class="plot" viewBox="0 0 280 52" preserveAspectRatio="none"><path stroke="#304958" d="M0 13H280M0 26H280M0 39H280"/><polygon points="0,52 '+pts+' 280,52" fill="'+c+'" opacity=".10"/><polyline points="'+pts+'" fill="none" stroke="'+c+'" stroke-width="1.3"/></svg>'}
+$('g1').innerHTML=chart('ЗАГРУЗКА','126 Мбит/с','#52e7ef')+chart('ОТДАЧА','16 Мбит/с','#ff8790');$('g2').innerHTML=chart('ЗАДЕРЖКА','24 мс','#76cfeb')+chart('ПОТЕРИ','0,1 %','#5ce7c1');
+function openTab(v){view=v;let p=$('page');p.hidden=!v;Array.from($('tabs').children).forEach((b,i)=>b.className=i===v?'on':'');p.classList.toggle('capture',v===6);if(v===2){editor(p);return}if(v===6){showCapture();return}if(!v){draw();return}function content(v){return [null, names.map((n,i)=>'<div class="row">'+n+' · PID '+pid[i]+'<span>'+hosts[i]+'</span><button data-i="'+i+'">На карте →</button></div>').join(''),names.map((n,i)=>'<div class="row">'+n+' → '+hosts[i]+'<select data-i="'+i+'">'+['PROXY','DIRECT','REJECT','ASK'].map(r=>'<option '+(r===rules[i]?'selected':'')+'>'+r+'</option>').join('')+'</select></div>').join('')+'<small>Изменения действуют только в этом макете. ASK показан на примере Python.</small>','<div class="panel">'+$('g1').innerHTML+$('g2').innerHTML+'</div>',journal(30),profiles.map((n,i)=>'<div class="row">'+n+'<span>'+servers[i]+'</span><button data-i="'+i+'">'+(i===profile?'✓ Выбран':'Выбрать')+'</button></div>').join('')][v]}
+p.innerHTML='<h1>'+tabs[v]+'</h1>'+content(v);
+p.querySelectorAll('button').forEach(b=>b.onclick=()=>{let i=+b.dataset.i;if(v===1)return choose(i);profile=i;logs.unshift('INFO   Выбран профиль '+profiles[i]);draw();openTab(v)});p.querySelectorAll('select').forEach(b=>b.onchange=()=>{let i=+b.dataset.i;rules[i]=b.value;if(i===2){pending=b.value==='ASK';once='';$('prompt').hidden=!pending;notifyAsk()}logs.unshift('RULE   '+names[i]+' → '+b.value);draw()})}
+tabs.forEach((t,i)=>{let b=document.createElement('button');b.textContent=t;b.onclick=()=>openTab(i);$('tabs').append(b)});
+$('close').onclick=()=>$('prompt').hidden=true;$('notice').onclick=()=>{selected=2;pending=true;once='';rules[2]='ASK';$('prompt').hidden=false;notifyAsk();draw()};$('rule').onclick=()=>openTab(2);
+function resolveRequest(r){pending=false;notifyAsk();selected=2;if($('remember').checked)rules[2]=r;else once=r;logs.unshift('RULE   Python → api.openai.com · '+r);$('prompt').hidden=true;draw()}
+$('allow').onclick=()=>resolveRequest('PROXY');$('deny').onclick=()=>resolveRequest('REJECT');document.onkeydown=e=>{if(e.key==='Escape'){if(view)openTab(0);else $('prompt').hidden=true}};function tick(){document.querySelector('time').textContent=new Date().toLocaleTimeString('ru-RU')}tick();setInterval(tick,1000);openTab(0);notifyAsk()
+</script><style>
+#tabs button{padding-inline:.63cqw;font-size:.88cqw}
+#tabs button:last-child{color:#60e5ee}
+#page.capture{padding:1.25cqw 1.45cqw;background:radial-gradient(ellipse at 70% 0,#102531,#0a141d 65%)}
+#cap{font-size:.87cqw}
+#cap h1{margin:0}
+#cap .bar{display:flex;align-items:center;gap:.55cqw}
+#cap button,#cap select,#cap input{font-size:.88cqw;padding:.55cqw .67cqw;border-radius:.35cqw}
+#cap button.active{background:#123846;color:#68f2ff;border-color:#37cbd6}
+#cap .filters{margin:1cqw 0 .7cqw}
+#cap input{min-width:0;flex:1}
+#cap input::placeholder{color:#9bb2bf}
+#cap .muted{color:#9ab2c2}
+#cap .bad{color:#ff8792}
+#cap .good{color:#63e4bf}
+#cap .cyan{color:#65dfef}
+#cap .panes{display:grid;grid-template-columns:63% 1fr;gap:.8cqw;margin-top:.85cqw}
+#cap .panel{height:33.3cqw;background:#101e29}
+#cap .scroll{overflow:auto;height:30.3cqw}
+#cap table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:.78cqw;text-align:left}
+#cap td,#cap th{padding:.69cqw .48cqw;border-bottom:1px solid #263a47}
+#cap th{background:#1b303e;color:#a6c1cf;position:sticky;top:0;font-weight:400}
+#cap tbody tr{cursor:pointer}
+#cap tbody tr:hover{background:#1c3341}
+#cap tr.pick{background:#143845;box-shadow:inset 3px 0 #46e8ec}
+#cap .foot{border-top:1px solid #2c4350;padding:.75cqw;color:#a3b8c5}
+#cap #detail{padding:1.15cqw;overflow:auto;line-height:1.5}
+#cap h3{margin:0;font-size:1.12cqw;overflow-wrap:anywhere}
+#cap .stage{display:grid;grid-template-columns:1.6cqw 8cqw auto;padding:.42cqw 0;border-bottom:1px solid #273c49}
+#cap .reason{border-left:2px solid currentColor;padding:.62cqw .85cqw;background:#0b1720;margin:.8cqw 0}
+#cap p{color:#c0d3df;font: .98cqw/1.45 -apple-system,Arial,sans-serif;margin:.32cqw 0}
+#cap .spacer{margin-left:auto}
+/* @cyber_telemetry_ui · Routing simulator */
+:root{color-scheme:dark;--canvas:#050911;--panel:#11202e;--ink:#e8f5ff;--muted:#abc0cf;--edge:#2e4a5c;--accent:#00e5ff;--signal:#14b8a6;--warn:#ffc975;--error:#ff8594}
+body{background:var(--canvas);color:var(--ink);font-family:"JetBrains Mono","SF Mono",Menlo,monospace}
+main{width:100%;border:0;border-radius:12px;background:var(--canvas)}
+header i{display:none}
+header,footer,nav,.panel,aside{background:linear-gradient(135deg,var(--panel),#0b1520);border-color:var(--edge)}
+.panel,aside{border-radius:12px;box-shadow:0 3px 8px #0004}
+section{background:linear-gradient(#00e5ff0d 1px,transparent 1px),linear-gradient(90deg,#00e5ff0d 1px,transparent 1px),var(--canvas);background-size:32px 32px}
+strong,h1,h2,button,label{font-family:Inter,-apple-system,sans-serif}
+small,.muted,#tabs button{color:var(--muted)}
+button,input,textarea,select{color:var(--ink);background:var(--panel);border-color:var(--edge);border-radius:7px}
+button{transition:background .14s,color .14s,border-color .14s,box-shadow .14s}
+button:hover:enabled,#tabs .on,#tabs button:hover:enabled{color:var(--accent);border-color:var(--accent);background:#00e5ff16;box-shadow:0 0 6px #00e5ff30}
+button:active:enabled{opacity:.74}
+button:disabled{opacity:.68;cursor:default;color:var(--muted);background:var(--panel);box-shadow:none}
+header span,#notice,.badge{color:var(--warn)}
+#cap .good,.good{color:var(--signal)}
+#cap .bad,.bad{color:var(--error)}
+#cap .cyan,#cap button.active,#tabs button:last-child{color:var(--accent)}
+#cap .muted{color:var(--muted)}
+#cap tr.pick{box-shadow:inset 3px 0 var(--accent)}
+.glow{filter:drop-shadow(0 0 4px #00e5ff55)}
+@media(prefers-contrast:more){:root{--edge:#abc0cf}button:focus-visible{outline:3px solid white}}
+</style>
+<template id="captureUI">
+<div id="cap">
+<div class="bar"><div><h1>ЗАХВАТ ТРАФИКА</h1><small>Демо · воспроизведение событий без доступа к сети</small></div>
+<span id="runState" class="spacer"></span><button id="run"></button><button id="exportLog">↓ CSV</button><button id="clearLog">Очистить</button></div>
+<div class="bar filters">
+<input type="text" id="query" placeholder="Домен, IP, PID, TLS, код страны или ошибка…" aria-label="Поиск по событиям">
+<select id="appFilter" aria-label="Приложение"><option value="">Все процессы</option></select>
+<select id="routeFilter" aria-label="Маршрут"><option value="">Все маршруты</option></select>
+<select id="stageFilter" aria-label="Сбой на этапе"><option value="">Все этапы</option></select>
+<button id="resetFilters">Сбросить</button></div>
+<div class="bar"><select id="protection" aria-label="Защита соединения"><option value="">Вся защита</option><option>HTTP</option><option>TLS VERIFIED</option><option>TLS UNKNOWN</option><option>TLS INVALID</option><option>SELF-SIGNED</option></select><button id="errors">Только сбои</button><button id="caseFilter">aoakros.com · сравнить пути</button><span class="spacer muted" id="counts"></span></div>
+<div class="panes"><div class="panel"><div class="scroll"><table><thead><tr><th>Время ↓</th><th>Процесс</th><th>Назначение</th><th>Маршрут</th><th>Результат</th><th>мс</th></tr></thead><tbody id="events"></tbody></table></div><div class="foot" id="foot"></div></div><div class="panel" id="detail"></div></div>
+</div></template>
+<script>
+const samples=[
+[4,9,'DIRECT','HTTP 200',32,'192.0.2.90'],
+[3,10,'DIRECT','SELF-SIGNED',48,'192.0.2.92'],
+[1,11,'PROXY','EXPIRED',52,'192.0.2.93'],
+[0,0,'PROXY','TLS ONLY',76,'149.154.167.99'],
+[1,1,'PROXY','CONNECT 503',83,'2.27.121.221'],
+[3,1,'DIRECT','HTTP 200',122,'2.27.121.221'],
+[1,5,'PROXY','CONNECT 503',94,'2.27.121.221'],
+[3,5,'DIRECT','HTTP 200',136,'2.27.121.221'],
+[0,0,'PROXY','HTTP 200',91,'149.154.167.99'],
+[2,6,'REJECT','REJECT',0,''],
+[4,4,'PROXY','HTTP 401',156,'192.0.2.15'],
+[3,7,'DIRECT','NXDOMAIN',22,''],
+[1,8,'DIRECT','TLS NAME',77,'192.0.2.18'],
+[3,3,'PROXY','HTTP 200',128,'192.0.2.10'],
+[2,2,'DIRECT','TIMEOUT',5000,'192.0.2.17']];
+const causes={
+'SELF-SIGNED':['TLS','Самоподписанный сертификат','В этом примере цепочка не проходит проверку доверия. Самоподпись и доверие — разные свойства.'],
+'EXPIRED':['TLS','Истёк срок действия сертификата','Проверьте время устройства и срок действия сертификата на сервере.'],
+'CONNECT 503':['CONNECT','Прокси отказал в создании туннеля','Локальный прокси вернул 503 до TLS с сайтом. В примере прямой запрос проходит. Причину отказа можно уточнить по журналам Shadowrocket и GOST за ту же секунду.'],
+'REJECT':['Правило','Соединение заблокировано','Сработало правило для домена. Запрос не покидал устройство. Проверьте порядок правил и область действия запрета.'],
+'NXDOMAIN':['DNS','Имя не найдено','Резолвер сообщил, что имя не существует. Проверьте написание домена и выбранный DNS.'],
+'TIMEOUT':['TCP','Истекло время ожидания','За 5 секунд TCP-соединение не установлено. Проверьте маршрут и доступность порта 443.'],
+'TLS NAME':['TLS','Имя в сертификате не совпало','Проверьте адрес назначения, SNI и имена в сертификате сервера.'],
+'HTTP 401':['HTTP','Сервис запросил авторизацию','Соединение установлено. Проверьте учётные данные или токен сервиса.']};
+let sequence=0,playing=false,onlyBad=false,focusId,events=[],nextSample=0;
+function sample(n,ms){
+const [a,h,path,result,duration,ip]=samples[n],host=[...hosts,'post.aoakros.com','tracker.example','missing.invalid','test.example','plain.example','local.example','old.example'][h];
+return {id:++sequence,time:new Date(ms).toTimeString().slice(0,8),app:names[a],pid:pid[a],host,port:h===9?80:443,ip,country:countryByIP[ip]||'',tls:h===9?'HTTP':result==='TLS ONLY'?'TLS UNKNOWN':result.startsWith('HTTP')?'TLS VERIFIED':result==='SELF-SIGNED'?'SELF-SIGNED':result==='EXPIRED'||result==='TLS NAME'?'TLS INVALID':'',path,result,duration,stage:causes[result]?.[0]||'',rule:path==='REJECT'?'DOMAIN,'+host+',REJECT':path==='DIRECT'?'DIRECT · диагностика':'FINAL,PROXY'}}
+const startTime=Date.now();
+events=samples.map((_,i)=>sample(i,startTime-i*3000));
+focusId=events[0].id;
+const capturePane=$('captureUI').content.firstElementChild.cloneNode(true);
+function showCapture(){
+$('page').replaceChildren(capturePane);
+if(!capturePane.dataset.init){
+capturePane.dataset.init='1';
+for(const [id,items] of [['appFilter',names],['routeFilter',['DIRECT','PROXY','REJECT']],['stageFilter',['Правило','DNS','TCP','CONNECT','TLS','HTTP']]]){
+const el=$(id);items.forEach(x=>el.add(new Option(x,x)));el.onchange=paint}
+$('query').oninput=paint;$('protection').onchange=paint;
+$('errors').onclick=()=>{onlyBad=!onlyBad;paint()};
+$('resetFilters').onclick=()=>resetCapture('');
+$('caseFilter').onclick=()=>resetCapture('aoakros.com');
+$('run').onclick=()=>{playing=!playing;if(playing)addEvent();else paint()};
+$('clearLog').onclick=()=>{events=[];nextSample=0;paint()};
+$('exportLog').onclick=()=>{
+let data=['time,process,pid,host,port,ip,country,tls,route,rule,result,ms',...filtered().map(e=>[e.time,e.app,e.pid,e.host,e.port,e.ip,e.country,e.tls,e.path,e.rule,e.result,e.duration].map(x=>'"'+x+'"').join(','))];
+let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+data.join('\r\n')],{type:'text/csv;charset=utf-8'}));a.download='gost2go-demo.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}}
+paint()}
+function resetCapture(q){$('events').closest('.scroll').scrollTop=0;$('query').value=q;for(let i of ['appFilter','routeFilter','stageFilter'])$(i).value='';$('protection').value='';onlyBad=false;focusId=null;paint()}
+function filtered(){let words=$('query').value.toLowerCase().trim().split(/\s+/);
+return events.filter(e=>(!$('protection').value||e.tls===$('protection').value)&&(!onlyBad||e.stage)&&['app','route','stage'].every(k=>{let v=$(k+'Filter').value;return !v||v===e[k==='route'?'path':k]})&&words.every(w=>[e.app,e.pid,e.host+':'+e.port,e.ip,e.country,e.tls,e.path,e.result,e.rule,e.stage,e.path==='PROXY'?'127.0.0.1:1082 gt.aoakros.com':''].join(' ').toLowerCase().includes(w)))}
+function addEvent(){events.unshift(sample(nextSample++%samples.length,Date.now()));events.length=Math.min(500,events.length);if(view===6)paint()}
+setInterval(()=>{if(playing)addEvent()},2500);
+function paint(){
+let list=filtered(),item=list.find(e=>e.id===focusId)||list[0];focusId=item?.id;
+$('run').textContent=playing?'Ⅱ Пауза':'▶ Запустить';
+$('runState').textContent=playing?'● Идёт демонстрация':'Ⅱ Пауза';
+$('runState').className='spacer '+(playing?'good':'muted');
+$('errors').classList.toggle('active',onlyBad);
+$('counts').textContent='Показано '+list.length+' из '+events.length+'   ·   Сбоев '+list.filter(e=>e.stage).length;
+$('exportLog').disabled=!list.length;
+$('events').innerHTML=list.map(e=>'<tr tabindex="0" data-id="'+e.id+'" class="'+(e===item?'pick':'')+'"><td class="muted">'+e.time+'</td><td>'+e.app+'</td><td>'+flag(e.ip)+' '+e.host+':'+e.port+'</td><td class="cyan">'+(e.tls==='TLS VERIFIED'?'🔒 ':e.tls==='HTTP'?'🔓 ':e.tls==='TLS UNKNOWN'?'◌ ':e.tls?'⚠ ':'')+e.path+'</td><td class="'+(e.stage?'bad':'good')+'">'+e.result+'</td><td>'+e.duration+'</td></tr>').join('');
+$('events').querySelectorAll('tr').forEach(t=>{t.onclick=()=>{focusId=+t.dataset.id;paint()};t.onkeydown=e=>{if(e.key==='Enter')t.click()}});
+$('foot').textContent=list.length?'🔓 HTTP · 🔒 Доверенный TLS · ⚠ Ошибка · ◌ Доверие неизвестно':'Нет событий. Сбросьте фильтры или запустите демонстрацию.';
+if(!item){$('detail').textContent='Нет выбранного соединения';return}
+let e=item,proxy=e.path==='PROXY',stop=false;
+let steps=[['Правило',e.path],['DNS',proxy?'Нет данных от прокси':e.ip],['TCP',proxy?'127.0.0.1:1082':e.host+':'+e.port],['CONNECT',proxy?'200 · туннель открыт':''],['TLS',e.tls==='HTTP'?'':e.tls==='TLS UNKNOWN'?'◌ Доверие неизвестно':'🔒 Сертификат принят'],['HTTP',e.tls==='TLS UNKNOWN'?'Нет данных':e.result]];
+let rows=steps.map(([k,v])=>{let fail=k===e.stage,skip=stop||(!v&&!fail)||(proxy&&k==='DNS');let cls=skip||(!stop&&e.tls==='TLS UNKNOWN'&&['TLS','HTTP'].includes(k))?'muted':fail?'bad':'good',value=stop?'Не выполнялся':fail?e.result:v||'Не требуется';if(fail)stop=true;return '<div class="stage"><span class="'+cls+'">'+(cls==='muted'?'–':fail?'×':'✓')+'</span><span>'+k+'</span><span class="'+cls+'">'+value+'</span></div>'}).join('');
+let [,title,desc]=e.tls==='HTTP'?['','🔓 Открытый HTTP','Содержимое передаётся без TLS. Код 200 не означает шифрование.']:e.tls==='TLS UNKNOWN'?['','◌ Статус доверия неизвестен','Виден TLS, но нет результата проверки приложения.']:causes[e.result]||['','Запрос выполнен','Сайт вернул HTTP 200. Все необходимые этапы пройдены.'];
+$('detail').innerHTML='<h3>'+flag(e.ip)+' '+e.host+':'+e.port+' · '+(e.country||'—')+'</h3><div class="muted">'+e.app+' · PID '+e.pid+' · '+e.time+' · '+e.duration+' мс</div><div class="cyan" style="margin:.6cqw 0">'+e.rule+(proxy?' → GOST HTTPS':'')+'</div>'+rows+'<div class="reason '+(e.stage?'bad':'good')+'">'+title+'<p>'+desc+'</p></div><button id="isolate">Все события этого хоста</button>';
+$('isolate').onclick=()=>{resetCapture(e.host);$('query').value=e.host+':'+e.port;paint()}}
+</script>
+
+<script>
+if(location.hash==='#capture')openTab(6)
+</script></html>

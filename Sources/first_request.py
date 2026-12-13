@@ -1,0 +1,176 @@
+"""Opt-in loopback SOCKS5 CONNECT gate. No DNS, UDP, or direct fallback."""
+import asyncio, ipaddress, json, os, re, secrets, subprocess, sys
+from pathlib import Path
+if __name__ == '__main__':
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+import engine, proxycheck, socket_stats, transparent_ask
+
+HOST='127.0.0.1'
+PORT=19082
+UPSTREAM=19081
+TIMEOUT=25
+DENIED=bytes([5,2,0,1])+bytes(6)
+
+def owner(listener,port):
+    data=subprocess.check_output(['/usr/sbin/lsof','-nP','-a','-u',str(os.getuid()),
+         f'-iTCP:{listener}','-sTCP:ESTABLISHED','-Fpn'],stderr=subprocess.DEVNULL,text=True,timeout=2)
+    pid=socket_stats.client_pids(data,listener,os.getpid()).get(str(port))
+    if not pid:
+        raise ValueError()
+    path=engine.identity(pid)
+    if not path.startswith('/') or not path.isprintable() or Path(path).name in ('xray','sing-box'):
+        raise ValueError()
+    return pid,path
+
+def normalize(raw):
+    name=raw.decode('ascii').lower().removesuffix('.')
+    if len(name)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part)
+                                for part in name.split('.')):
+        raise ValueError()
+    return name
+
+async def request(reader,writer):
+    version,count=await reader.readexactly(2)
+    if version!=5 or not count or 0 not in await reader.readexactly(count):
+        raise ValueError()
+    writer.write(bytes([5,0]))
+    version,cmd,res,kind=await reader.readexactly(4)
+    if (version,cmd,res)!=(5,1,0):
+        raise ValueError()
+    if kind==3:
+        name=normalize(await reader.readexactly((await reader.readexactly(1))[0]))
+        addr=bytes([len(name)])+name.encode()
+    elif kind in (1,4):
+        addr=await reader.readexactly(4 if kind==1 else 16)
+        name=str(ipaddress.ip_address(addr))
+    else:
+        raise ValueError()
+    raw=await reader.readexactly(2)
+    port=int.from_bytes(raw,'big')
+    if not port or port in (PORT,UPSTREAM) and name in ('localhost','127.0.0.1','::1'):
+        raise ValueError()
+    return name,port,bytes([5,1,0,kind])+addr+raw
+
+async def pump(reader,writer):
+    while True:
+        chunk=await reader.read(65536)
+        if not chunk:
+            if writer.can_write_eof():
+                writer.write_eof()
+            else:
+                writer.close()
+            return
+        writer.write(chunk)
+        await writer.drain()
+
+class Gate:
+    def __init__(self,emit,upstream=UPSTREAM,verify=None):
+        self.emit=emit
+        self.upstream=upstream
+        self.verify=verify or (lambda:proxycheck.managed_pid('xray',UPSTREAM))
+        self.waiting={}
+        self.clients=set()
+        self.pending={}
+        self.auth={}
+
+    def answer(self,msg):
+        item=self.waiting.get(msg.get('id'))
+        if item and not item.done():
+            item.set_result(msg.get('allow') is True)
+
+    async def decide(self,key,pid):
+        token=secrets.token_hex(16)
+        result=asyncio.get_running_loop().create_future()
+        self.waiting[token]=result
+        path,host,port=key
+        try:
+            self.emit(dict(event='ask',id=token,path=path,pid=pid,host=host,port=port))
+            return await asyncio.wait_for(result,TIMEOUT)
+        finally:
+            self.waiting.pop(token,None)
+            self.pending.pop(key,None)
+            self.emit(dict(event='closed',id=token))
+
+    async def handle(self,reader,writer,transparent=False):
+        if len(self.clients)>=64:
+            writer.close()
+            return
+        self.clients.add(writer)
+        upstream=None
+        streams=[]
+        started=False
+        try:
+            loop=asyncio.get_running_loop()
+            if transparent:
+                pid=0
+                path,host,port,packet=await asyncio.wait_for(transparent_ask.connect(reader,self.auth,normalize),5)
+            else:
+                host,port,packet=await asyncio.wait_for(request(reader,writer),5)
+                listener=writer.get_extra_info('sockname')[1]
+                peer=writer.get_extra_info('peername')[1]
+                pid,path=await loop.run_in_executor(None,owner,listener,peer)
+            key=path,host,port
+            if key not in self.pending:
+                if len(self.pending)>=12:
+                    return
+                self.pending[key]=asyncio.create_task(self.decide(key,pid))
+            if not await asyncio.shield(self.pending[key]) or reader.at_eof():
+                return
+            if not transparent and await loop.run_in_executor(None,owner,listener,peer)!=(pid,path):
+                return
+            expected=await loop.run_in_executor(None,self.verify)
+            if not expected:
+                return
+            remote,upstream=await asyncio.wait_for(asyncio.open_connection(HOST,self.upstream),3)
+            upstream.write(bytes([5,1,0]))
+            if await asyncio.wait_for(remote.readexactly(2),3)!=bytes([5,0]):
+                return
+            if await loop.run_in_executor(None,self.verify)!=expected:
+                return
+            upstream.write(packet)
+            if transparent:
+                await asyncio.wait_for(transparent_ask.accepted(remote),8)
+                writer.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
+            started=True
+            streams=[asyncio.create_task(pump(reader,upstream)),asyncio.create_task(pump(remote,writer))]
+            await asyncio.gather(*streams)
+        except Exception:
+            pass
+        finally:
+            for task in streams:
+                task.cancel()
+            if upstream:
+                upstream.close()
+            if not started and not writer.is_closing():
+                writer.write(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n' if transparent else DENIED)
+            writer.close()
+            self.clients.discard(writer)
+
+async def main():
+    def emit(msg):
+        print(json.dumps(msg),flush=True)
+    gate=Gate(emit)
+    if '--transparent' in sys.argv:
+        context,pin=transparent_ask.identity()
+        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),HOST,0,ssl=context,
+                                          ssl_handshake_timeout=4,limit=16384)
+        emit(dict(event='ready',port=server.sockets[0].getsockname()[1],pin=pin))
+    else:
+        server=await asyncio.start_server(gate.handle,HOST,PORT)
+        emit(dict(event='ready'))
+    reader=asyncio.StreamReader()
+    await asyncio.get_running_loop().connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),sys.stdin)
+    async with server:
+        while True:
+            line=await reader.readline()
+            if not line:
+                return
+            msg=json.loads(line)
+            if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
+                gate.auth=transparent_ask.credentials(msg['paths'],msg['token'])
+                emit(dict(event='armed'))
+            else:
+                gate.answer(msg)
+
+if __name__=='__main__':
+    asyncio.run(main())

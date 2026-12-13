@@ -1,0 +1,322 @@
+"""One session launchd job. No installed daemon, no user configuration at root."""
+import socket,re
+import hashlib,ipaddress,json,os,plistlib,subprocess,sys,tempfile,time,shutil,fcntl
+from pathlib import Path
+TRUST={'1.14.9':'6024a94629970495a6ccbb610b30ea5a68a0f6bf491143ae4003a2f2ab384c97',
+       '1.14.8':'f74f8161e8f6c690df4dbd1e159d777eb0df58ce8a8bbe3a9ec87ab302343d92'}
+LABEL='local.gost2go.utun'
+JOB='system/'+LABEL
+BASE=Path('/private/var/run/'+LABEL)
+def launch(*args):
+    return subprocess.run(['/bin/launchctl',*args],capture_output=True,text=True,timeout=12)
+# Split the public space into disjoint prefixes. Never install a default route.
+EXCLUDED = ('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
+            '169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','198.18.0.0/15',
+            '224.0.0.0/3','2002::/16','2001::/32')
+def full_config(endpoint):
+    if parse_targets(endpoint) != [endpoint]:
+        raise ValueError('Expected one public IP')
+    ip = ipaddress.ip_address(endpoint)
+    routes = list(map(ipaddress.ip_network, ('0.0.0.0/0','2000::/3')))
+    for hole in map(ipaddress.ip_network, (*EXCLUDED,endpoint)):
+        parent = next((net for net in routes if net.version == hole.version and hole.subnet_of(net)),None)
+        if parent is None:
+            raise ValueError('Unsupported endpoint')
+        routes.remove(parent)
+        routes.extend(parent.address_exclude(hole))
+    config = make_config(endpoint)
+    config['inbounds'][0].update(address=['198.19.255.253/32','fdfe:dcba:9876::1/128'],
+                                 route_address=list(map(str,routes)))
+    config['route']={'rules':[{'process_name':['xray','sing-box'],'action':'reject'}],
+                     'final':'xray'}
+    return config
+
+def application_rules(config, raw, uplink, guarded=False, bridge=None):
+    if len(raw.encode())>24576:
+        raise ValueError('Application rules too large')
+    apps=json.loads(raw)
+    if not isinstance(apps,dict) or len(apps)>32:
+        raise ValueError('Invalid application rules')
+    rules=config['route']['rules']
+    token=None
+    if 'ASK' in apps.values():
+        if not bridge or not re.fullmatch(r'[1-9][0-9]{3,4}:[A-Za-z0-9+/]{43}=',bridge):
+            raise ValueError('Start Transparent ASK first')
+        port,pin=bridge.split(':')
+        if not 1024<=int(port)<=65535:
+            raise ValueError('Invalid ASK listener')
+        token=os.urandom(32).hex()
+    for path,action in apps.items():
+        if (not path.startswith('/') or path.startswith('//') or str(Path(path))!=path
+                or '..' in Path(path).parts or not path.isprintable() or len(path.encode())>1024
+                or Path(path).name in ('','xray','sing-box') or action not in ('PROXY','DIRECT','REJECT','ASK')):
+            raise ValueError('Invalid application rule')
+        if action=='ASK':
+            user=hashlib.sha256(path.encode()).hexdigest()
+            tag='ask-'+user[:24]
+            config['outbounds'].append(dict(type='http',tag=tag,server='127.0.0.1',server_port=int(port),
+                username=user,password=token,tls=dict(enabled=True,server_name='localhost',
+                certificate_public_key_sha256=[pin])))
+            rules.append(dict(process_path=[path],network='tcp',action='route',outbound=tag))
+            rules.append(dict(process_path=[path],action='reject'))
+        elif action=='REJECT':
+            rules.append(dict(process_path=[path],action='reject'))
+        else:
+            rules.append(dict(process_path=[path],action='route',
+                              outbound='app-direct' if action=='DIRECT' else 'xray'))
+    if 'DIRECT' in apps.values():
+        if guarded:
+            raise ValueError('Remove DIRECT rules before enabling Kill Switch')
+        if not re.fullmatch('en[0-9]{1,4}',uplink):
+            raise ValueError('DIRECT requires a physical en interface')
+        config['outbounds'].append(dict(type='direct',tag='app-direct',bind_interface=uplink))
+
+    if token:
+        # Without a process path an ASK client must not silently take the default exit.
+        rules.append(dict(process_path_regex=['^/'],action='route',outbound='xray'))
+        rules.append(dict(network=['tcp','udp'],action='reject'))
+    return token
+
+def route_to(ip):
+    result=subprocess.run(['/sbin/route','-n','get',*(['-inet6'] if ':' in ip else []),ip],
+                          capture_output=True,text=True,timeout=4)
+    if result.returncode:
+        return {}
+    return dict(re.findall(r'^\s*(interface|gateway):\s*(\S+)',result.stdout,re.M))
+
+def probes(endpoint):
+    return [next(ip for ip in pair if ipaddress.ip_address(ip)!=ipaddress.ip_address(endpoint))
+            for pair in [('1.1.1.1','8.8.8.8'),('2606:4700:4700::1111','2001:4860:4860::8888')]]
+
+def check_listener(pid):
+    if not re.fullmatch('[1-9][0-9]{0,8}',pid):
+        raise ValueError('Invalid Xray PID')
+    result=subprocess.run(['/usr/sbin/lsof','-nP','-a','-p',pid,'-iTCP:19081','-sTCP:LISTEN','-Fnc'],
+                          capture_output=True,text=True,timeout=5)
+    lines=result.stdout.splitlines()
+    if result.returncode or 'cxray' not in lines or 'n127.0.0.1:19081' not in lines:
+        raise RuntimeError('Xray listener changed')
+
+def job_active():
+    state=launch('print',JOB)
+    if state.returncode==113:
+        return False
+    if state.returncode or str(BASE/'session-') not in state.stdout:
+        raise RuntimeError('Cannot verify TUN job ownership')
+    return True
+
+# Keep this inside the isolated root helper. No configuration or rule text from the UI.
+MARKER=Path('/private/var/run/local.gost2go.guard')
+def guard_rules(name,target,port):
+    if not re.fullmatch(r'utun[0-9]{1,3}',name) or parse_targets(target)!=[target]:
+        raise ValueError('Invalid guard interface or IP')
+    if not re.fullmatch('[1-9][0-9]{0,4}',port) or int(port)>65535 or int(port) in (53,853,5353,5355):
+        raise ValueError('Unsupported server port')
+    return (f'table <g2g> const {{ 127.0.0.0/8, ::1, {target} }}\n'
+            f'block drop out quick on ! {name} proto {{ tcp udp }} from any to ! <g2g>\n'
+            f'block drop out quick proto {{ tcp udp }} from any to {target} port != {port}\n')
+
+def pf(*args,rules=None):
+    cmd=subprocess.run(['/sbin/pfctl',*args],input=rules,capture_output=True,text=True,
+                       env={'LC_ALL':'C','PATH':'/usr/bin:/bin:/sbin:/usr/sbin'},timeout=8)
+    if cmd.returncode:
+        raise RuntimeError('PF operation failed · check recovery')
+    return cmd.stdout+cmd.stderr
+
+def save_guard(record):
+    path=BASE/'guard.tmp'
+    path.write_text(json.dumps(record))
+    path.replace(BASE/'guard.json')
+
+def verify_guard(anchor):
+    if not re.fullmatch(r'com\.apple/000\.g2g\.[a-f0-9]{16}',anchor):
+        raise RuntimeError('Invalid guard journal')
+    if 'Status: Enabled' not in pf('-si') or 'anchor "com.apple/*"' not in pf('-sr'):
+        raise RuntimeError('PF or anchor unavailable')
+    rules=pf('-a',anchor,'-sr')
+    if sum(line.startswith('block ') for line in rules.splitlines())<4:
+        raise RuntimeError('PF rule verification failed')
+    return hashlib.sha256(rules.encode()).hexdigest()
+
+def inspect_guard():
+    path=BASE/'guard.json'
+    if not path.exists():
+        raise RuntimeError('No Kill Switch journal')
+    record=json.loads(path.read_text())
+    if verify_guard(record['anchor'])!=record.get('fingerprint'):
+        raise RuntimeError('PF rules changed · recover network')
+
+def arm_guard(name,target,port):
+    rules=guard_rules(name,target,port)
+    anchor='com.apple/000.g2g.'+os.urandom(8).hex()
+    if 'anchor "com.apple/*"' not in pf('-sr'):
+        raise RuntimeError('PF anchor unavailable')
+    pf('-a',anchor,'-nf','-',rules=rules)
+    record=dict(anchor=anchor)
+    save_guard(record)
+    MARKER.touch(exist_ok=False)
+    response=pf('-E')
+    match=re.search(r'Token\s*:\s*([0-9]+)',response)
+    if not match:
+        raise RuntimeError('PF reference unavailable')
+    record['token']=match[1]
+    save_guard(record)
+    pf('-a',anchor,'-f','-',rules=rules)
+    record['fingerprint']=verify_guard(anchor)
+    save_guard(record)
+
+def release_guard():
+    path=BASE/'guard.json'
+    if not path.exists():
+        return
+    record=json.loads(path.read_text())
+    anchor=record['anchor']
+    if not re.fullmatch(r'com\.apple/000\.g2g\.[a-f0-9]{16}',anchor):
+        raise RuntimeError('Invalid guard journal')
+    if 'token' in record:
+        if not re.fullmatch('[0-9]+',record['token']):
+            raise RuntimeError('Invalid PF token')
+        pf('-a',anchor,'-F','rules')
+        if any(line.startswith('block ') for line in pf('-a',anchor,'-sr').splitlines()):
+            raise RuntimeError('PF release pending')
+        pf('-X',record['token'])
+    MARKER.unlink(missing_ok=True)
+    path.unlink()
+
+def stop(emergency=False):
+    if job_active():
+        result=launch('bootout',JOB)
+        if result.returncode:
+            raise RuntimeError('Cannot unload TUN')
+    if emergency:
+        if job_active():
+            raise RuntimeError('TUN release pending')
+        release_guard()
+    folders=list(BASE.glob('session-*'))
+    records=[json.loads(path.read_text()) for path in BASE.glob('session-*/recovery.json')]
+    for _ in range(25):
+        if not job_active() and all(row['name'] not in interfaces() for row in records):
+            break
+        time.sleep(.2)
+    else:
+        raise RuntimeError('TUN release pending')
+    changed=any(route_to(ip)!=old for row in records for ip,old in row['before'].items())
+    release_guard()
+    for folder in folders:
+        shutil.rmtree(folder)
+    if changed:
+        raise RuntimeError('TUN released · network path changed, check routes')
+def interfaces():
+    return {name:i for i,name in socket.if_nameindex() if re.fullmatch('utun[0-9]+',name)}
+def parse_targets(target):
+    parts = re.split(r'[,\s]+', target.strip())
+    if not parts or len(parts)>32:raise ValueError('Укажите от 1 до 32 IP-адреса')
+    result=[]
+    for part in parts:
+        ip=ipaddress.ip_address(part)
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or (ip.version == 6 and (ip.ipv4_mapped or ip.scope_id or ip.sixtofour or ip.teredo)):raise ValueError('Только публичные IPv4/IPv6 без переходных адресов')
+        if str(ip) not in result:result.append(str(ip))
+    return result
+
+def make_config(target,name='auto',other='',process='',inverse='0'):
+    used=interfaces()
+    if name=='auto':
+        name=next(('utun'+str(i) for i in range(256) if 'utun'+str(i) not in used),None)
+        if name is None:raise ValueError('Нет свободного utun')
+    if not re.fullmatch('utun[0-9]{1,3}',name) or name in used:raise ValueError('Интерфейс занят или неизвестен')
+    targets=parse_targets(target)
+    addresses=['198.19.255.253/32']
+    if any(':' in ip for ip in targets):addresses.append('fdfe:dcba:9876::1/128')
+    obj={'log':{'level':'warn'},'inbounds':[{'type':'tun','interface_name':name,'address':addresses,
+        'mtu':1360,'auto_route':True,'route_address':[ip+('/128' if ':' in ip else '/32') for ip in targets],'stack':'gvisor'}],
+        'outbounds':[{'type':'socks','tag':'xray','server':'127.0.0.1','server_port':19081,'version':'5'}]}
+    if inverse not in ('0','1'):raise ValueError('Неверное направление')
+    if other:
+        dest,idx=other.split(':')
+        if str(used.get(dest))!=idx or dest not in used:raise ValueError('Выходной интерфейс изменился')
+        if not re.fullmatch(r'[a-zA-Z0-9 ._+-]{1,80}',process):raise ValueError('Проверьте имя процесса')
+        obj['outbounds'].append({'type':'direct','tag':'alternate','bind_interface':dest})
+        obj['route']={'rules':[{'process_name':[process],'action':'route','outbound':'xray' if inverse=='1' else 'alternate'}],
+                      'final':'alternate' if inverse=='1' else 'xray'}
+    return obj
+def main():
+    if os.geteuid()!=0:raise ValueError('Нужны права администратора')
+    os.umask(0o077)
+    BASE.mkdir(mode=0o700,exist_ok=True)
+    if BASE.is_symlink() or BASE.stat().st_uid or BASE.stat().st_mode&0o077:raise RuntimeError('Небезопасный каталог')
+    os.chdir(BASE)
+    lock=(BASE/'lock').open('a')
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    if len(sys.argv)<2:raise ValueError('Укажите start или stop')
+    if sys.argv[1]=='inspect':
+        inspect_guard()
+        print('PF enabled · session rules match')
+        return
+    if sys.argv[1] in ('stop','recover'):
+        stop(sys.argv[1]=='recover')
+        print('TUN stopped · session released')
+        return
+    if len(sys.argv)!=9:raise ValueError('Неверное число аргументов')
+    _,action,version,source,target,name,other,process,inverse=sys.argv
+    if action not in ('start','full','guard') or version not in TRUST:raise ValueError('Версия не разрешена для TUN')
+    if (BASE/'guard.json').exists() or MARKER.exists() or job_active() or any(BASE.glob('session-*')):
+        raise RuntimeError('Stop TUN first')
+    full=action in ('full','guard')
+    config=full_config(target) if full else make_config(target,name,other,process,inverse)
+    if full:
+        uplink=route_to(target).get('interface','')
+        token=application_rules(config,other,uplink,action=='guard',name)
+    name=config["inbounds"][0]["interface_name"]
+    folder=Path(tempfile.mkdtemp(dir=BASE,prefix='session-'))
+    exe=folder/'sing-box'
+    cfg=folder/'tun.json'
+    try:
+        with open(source,'rb') as f:raw=f.read(160000000)
+        if hashlib.sha256(raw).hexdigest()!=TRUST[version]:raise ValueError('Хеш ядра не совпал')
+        exe.write_bytes(raw)
+        exe.chmod(0o700)
+        cfg.write_text(json.dumps(config))
+        subprocess.run([exe,'check','-c',cfg],check=True,timeout=15)
+        job=folder/'job.plist'
+        job.write_bytes(plistlib.dumps(dict(Label=LABEL,ProgramArguments=[str(exe),'run','-c',str(cfg)],
+            RunAtLoad=True,WorkingDirectory=str(folder),StandardErrorPath=str(folder/'error.log'))))
+        if full:
+            check_listener(process)
+            before={ip:route_to(ip) for ip in [target,*probes(target)]}
+            if not uplink or before[target].get('interface')!=uplink or any(r.get('interface','').startswith('utun') for r in before.values()):
+                raise RuntimeError('Check uplink and other tunnels')
+            (folder/'recovery.json').write_text(json.dumps(dict(name=name,before=before)))
+        if action=='guard':
+            arm_guard(name,target,inverse)
+        result=launch('bootstrap','system',str(job))
+        if result.returncode:raise RuntimeError(result.stderr)
+        time.sleep(2)
+        if 'state = running' not in launch('print',JOB).stdout:
+            raise RuntimeError((folder/'error.log').read_text()[-500:])
+        if full:
+            check_listener(process)
+            if route_to(target)!=before[target] or any(route_to(ip).get('interface')!=name for ip in probes(target)):
+                raise RuntimeError('Full TUN route check failed')
+            if action=='guard':
+                inspect_guard()
+            if token:
+                print('ASK '+token)
+                return
+            if action=='guard':
+                print(name+' · Full TUN · Kill Switch · PF')
+                return
+            print(name+' · Full TUN · IPv4 + IPv6 → Xray')
+            return
+        for ip in parse_targets(target):
+            route=subprocess.run(['/sbin/route','-n','get',*(['-inet6'] if ':' in ip else []),ip],capture_output=True,text=True,timeout=4)
+            match=re.search(r'interface:\s*(\w+)',route.stdout)
+            if route.returncode or not match or match[1]!=name or name not in interfaces():raise RuntimeError('Маршрут '+ip+' не перешёл на '+name)
+        print(name+' · '+version+' → '+', '.join(config['inbounds'][0]['route_address'])+' → Xray 127.0.0.1:19081')
+    except Exception as original:
+        try:stop()
+        except Exception as cleanup:
+            raise RuntimeError(f'{original}; ошибка очистки TUN: {cleanup}') from original
+        raise
+if __name__=='__main__':
+    try:main()
+    except Exception as e:sys.exit(str(e))

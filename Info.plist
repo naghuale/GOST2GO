@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleIconFile</key><string>GOST2GO.icns</string>
+<key>CFBundleExecutable</key><string>GOST2GO</string>
+<key>CFBundleIdentifier</key><string>local.gost2go.client</string>
+<key>CFBundleName</key><string>GOST2GO</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>88</string>
+<key>CFBundleShortVersionString</key><string>0.5.0-alpha.72</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleDisplayName</key><string>GOST2GO</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+</dict></plist>
