@@ -45,6 +45,7 @@ class Zone:
                 family=socket.AF_INET if k==1 else socket.AF_INET6
                 value=subprocess.check_output(['/usr/bin/python3','-I','-c',code,host+'.',str(int(family))],
                                               timeout=12,text=True).strip()
+                print("resolver observation",k,value,"seen",[(h.split(b".")[0],t) for h,t in self.seen])
                 assert value==ip and (host.encode(),k) in self.seen
                 print('PASS macOS getaddrinfo',k,ip)
         finally:
