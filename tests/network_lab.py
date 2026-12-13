@@ -155,7 +155,8 @@ def experiment():
     zone=Zone()
     fault_load=sys.argv[4:]==['true','true']
     if fault_load:
-        import lab_encrypted_dns
+        import lab_encrypted_dns, lab_split_failure
+        lab_split_failure.verify(cores/"xray/26.11.9/xray")
         server_tls,client_tls=lab_encrypted_dns.contexts()
     class TCP(socketserver.BaseRequestHandler):
         def handle(self):
@@ -265,6 +266,18 @@ def experiment():
         counts=collections.Counter()
         misses=collections.Counter()
         source_ports=set()
+        late=[]
+        def delayed(sock,expected,kind,started):
+            # Preserve the 750 ms threshold and offered load. No retries.
+            with sock:
+                sock.settimeout(3.25)
+                try:
+                    data=sock.recv(1024)
+                    outcome='late' if data==expected else 'corrupt'
+                except OSError:
+                    outcome='missing'
+                with lock: counts['late',kind,outcome]+=1
+                print('UDP followup',kind,outcome,round(time.monotonic()-started,3))
         lock=threading.Lock()
         phase='warm'
         def worker(index):
@@ -306,8 +319,16 @@ def experiment():
                         portkey=(index,sock.getsockname()[1])
                         reused=portkey in source_ports
                         source_ports.add(portkey)
+                        started=time.monotonic()
                         sock.sendall(data)
-                        reply=sock.recv(1024)
+                        try:
+                            reply=sock.recv(1024)
+                        except socket.timeout:
+                            if kind!='TCP' and stage in ('baseline','Xray-restored','both-restored'):
+                                listener=threading.Thread(target=delayed,args=(sock.dup(),expected,kind,started),daemon=True)
+                                late.append(listener)
+                                listener.start()
+                            raise
                         status='ok' if reply==expected else 'closed' if not reply else 'corrupt'
                 except OSError:
                     status='unanswered'
@@ -352,6 +373,9 @@ def experiment():
         finally:
             stop.set()
             for t in threads: t.join(3)
+        for t in late: t.join(5)
+        assert not any(t.is_alive() for t in late)
+        print('UDP followup totals',{k:v for k,v in counts.items() if k[0]=='late'})
         print('UDP misses kind reused at-responder',dict(misses))
         assert not any(t.is_alive() for t in threads)
         assert not any(k=='corrupt' for (_,_,k) in counts)
