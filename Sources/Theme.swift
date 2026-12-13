@@ -102,6 +102,13 @@ struct WorkspaceShell: View {
         .background(HealthMonitor(controls:controls,graph:graph,trust:trust,meter:meter,station:controls.station))
         .environment(\.diagnose, diagnose)
         .environment(\.locale,Locale(identifier:language))
+        .onChange(of:controls.openDesktop,initial:true) { _,requested in
+            if requested {
+                UserDefaults.standard.set(3,forKey:"ui.settings.page")
+                navigation.selection=6
+                controls.openDesktop=false
+            }
+        }
         .onChange(of:controls.tun) { old,loaded in
             if old && !loaded && firstRequest.transparent { firstRequest.stop() }
         }

@@ -19,6 +19,7 @@ struct ImportPreview: Decodable, Identifiable {
 }
 
 final class ControlModel: ObservableObject {
+    @Published var openDesktop=false
     @Published var preview: ImportPreview?
     private var reviewToken: UUID?
 
@@ -420,12 +421,13 @@ struct OrbitalSettings: View {
             HStack {
                 Button("Network Cores") { page = 0 }.buttonStyle(CyberButton(kind: .tab(page == 0)))
                 Button("TUN / Routes") { page = 1 }.buttonStyle(CyberButton(kind: .tab(page == 1)))
+                Button("App settings") { page = 3 }.buttonStyle(CyberButton(kind:.tab(page == 3)))
                 Button("System Proxy") { page = 2 }.buttonStyle(CyberButton(kind: .tab(page == 2)))
                 Spacer()
             }.buttonStyle(.plain)
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if page == 2 {
+                    if page == 3 { DesktopSettings() } else if page == 2 {
                         HStack {
                             VStack(alignment: .leading, spacing: 8) {
                                 Label("System Proxy", systemImage: "network").font(.title2.bold())

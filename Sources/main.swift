@@ -87,13 +87,18 @@ struct Diagnostics: View {
 
 @main struct Client: App {
     let model = Model()
-    let controls = ControlModel()
+    @StateObject private var controls = ControlModel()
+    @StateObject private var desktop = DesktopOptions()
     let live=LiveData()
     let trust = TrustModel()
     var body: some Scene {
         Window("GOST2GO",id:"routes") {
             WorkspaceShell(controls: controls, live: live, trust: trust, diagnostics: model)
+                .environmentObject(desktop)
                 .frame(minWidth: 940, minHeight: 610)
         }.defaultSize(width: 1280, height: 800)
+        MenuBarExtra("GOST2GO",systemImage:controls.engines["xray"]?.active == true ? "bolt.fill" : "bolt") {
+            StatusPanel(model:controls,proxy:controls.systemProxy)
+        }.menuBarExtraStyle(.window)
     }
 }
