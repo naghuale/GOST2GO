@@ -244,6 +244,7 @@ final class ControlModel: ObservableObject {
         if action=="profile" {link=""}
         let iface=asks ? version : tunName, alternate=fullRequest ? policy : other, process=appName, direction=inverse ? "1":"0"
         let address=target, pin=engines["sing-box"]?.pin ?? ""
+        if key=="xray" { connection.begin(automatic ? "restart" : action) }
         busy=true
         status="Выполняется…"
         DispatchQueue.global(qos:.userInitiated).async { [self] in

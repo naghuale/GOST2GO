@@ -108,6 +108,38 @@ struct ProfilesView: View {
             orbit.lastTick = now
             if !reduced && phase == .active && !checks.running && orbit.inspector == nil && orbit.hovered.isEmpty && !list && visible.count <= 8 { orbit.angle = (orbit.angle + delta*0.16).truncatingRemainder(dividingBy: 2*Double.pi) }
         }
+        .task(id: model.busy ? "" : model.activeHost) {
+            let name = model.activeHost, home = model.home
+            guard !model.busy, !name.isEmpty else { return }
+            let details = await Task.detached {
+                ProfileDetails.load(home: home, host: name)
+            }.value
+            if !Task.isCancelled { orbit.activeDetails = details }
+        }
+        .task(id: model.busy ? "" : chosen) {
+            orbit.details = nil
+            let host = chosen, home = model.home
+            guard !model.busy, !protected, model.profiles.contains(host) else { return }
+            let item = await Task.detached(priority: .userInitiated) {
+                ProfileDetails.load(home: home, host: host)
+            }.value
+            if !Task.isCancelled { orbit.details = item }
+        }
+        .sheet(isPresented:$groups.subscribing) {
+            SubscriptionSheet(model:model,groups:groups)
+        }
+        .sheet(item: $orbit.inspector) { item in
+            ProfileInspector(profile: item, reveal: protected ? nil : { reveal(item.id) }, close: { orbit.inspector = nil }, export: { await model.exportProfile(item, protected: protected) },
+                manageIdentity: item.security == "TLS" && !protected ? AnyView(
+                    IdentityButton(model: model, host: item.id, replace: item.clientCertificate, currentID: item.certificateID,
+                                   onSaved: { orbit.inspector = nil }).disabled(locked || model.systemProxy.checking)) : nil)
+        }
+        .onDisappear { checks.reset(); model.dismissImport(); clearEditor() }
+        .onChange(of: model.busy) { _, busy in if busy { checks.reset() } }
+        .alert(checks.title, isPresented: $checks.prompt) {
+            Button("Cancel", role: .cancel) {}
+            Button("Test") { checks.start(home: model.home) }.disabled(model.busy)
+        } message: { Text(checks.notice) }
         .onChange(of: groups.current) { _, _ in orbit.selected = ""; orbit.hovered = ""; checks.reset() }
         .onChange(of: model.profiles) { _, names in profilesChanged(names) }
         .alert(orbit.restoring ? "Restore profile to disk?" : "Move saved profile to Keychain?", isPresented: $orbit.confirmingTransfer) {

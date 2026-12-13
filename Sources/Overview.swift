@@ -165,8 +165,8 @@ struct SystemProxyControl: View {
                     Divider()
                     Menu("Terminal exports · bash / zsh") { exports }
                 } label: { Label("System Proxy", systemImage: "network") }.disabled(proxy.checking)
-                Text(proxy.snapshot.label).font(NexusTheme.metric)
-                Text(proxy.message).font(.caption2).foregroundStyle(.secondary)
+                Text(uiText(proxy.snapshot.label)).font(NexusTheme.metric)
+                Text(uiText(proxy.message)).font(.caption2).foregroundStyle(.secondary)
                     .lineLimit(2).frame(maxWidth: 180, alignment: .trailing).help(proxy.message)
             }.onAppear { proxy.refresh() }
             .onChange(of: proxy.mode) { _, _ in proxy.refresh() }
@@ -175,7 +175,7 @@ struct SystemProxyControl: View {
     }
 
     @ViewBuilder private var options: some View {
-        Text(proxy.message)
+        Text(uiText(proxy.message))
         Button("Refresh network settings") { proxy.refresh() }
         Divider()
         if proxy.hasJournal {
