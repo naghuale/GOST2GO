@@ -21,7 +21,7 @@ if [[ "${SMART_LAB:-}" == true ]]; then
     # Compress only the lab comparison interval, keep the production scoring.
     sed -i '' 's/seconds(300)/seconds(150)/' build/watch/AutoFallback.swift
     /usr/bin/python3 -m venv "$RUNNER_TEMP/quic-env"
-    "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aioquic==1.2.0
+    "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aioquic==1.2.0 h2==4.1.0 websockets==12.0
 fi
 xcrun swiftc -j 4 -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 build/watch/*.swift tests/RecoveryWatch.swift -o $app/Contents/MacOS/GOST2GO
 codesign --force --sign - "$app"

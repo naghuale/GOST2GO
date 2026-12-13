@@ -1,0 +1,190 @@
+"""Private test clients and tagged destinations. No host configuration changes."""
+import asyncio, collections, os, resource, ssl, time
+from pathlib import Path
+import websockets
+from h2.config import H2Configuration
+from h2.connection import H2Connection
+from h2.events import DataReceived, StreamEnded, ResponseReceived, ConnectionTerminated, StreamReset
+
+HOST='127.0.0.1'
+IPS=('192.0.2.42','2001:db8:1::42')
+KINDS=('TCP','WSS','H2')
+N=216
+SIZE=1024
+live={}
+stats=collections.defaultdict(collections.Counter)
+longest=collections.Counter()
+gaps=collections.Counter()
+stopping=asyncio.Event()
+fatal=[]
+
+async def read_h2(conn,reader,writer,client):
+    body=bytearray()
+    success=False
+    while True:
+        data=await reader.read(65536)
+        if not data: raise EOFError
+        end=None
+        for event in conn.receive_data(data):
+            if isinstance(event,(ConnectionTerminated,StreamReset)): raise EOFError
+            if isinstance(event,ResponseReceived):
+                success=(b':status',b'200') in event.headers
+            if isinstance(event,DataReceived):
+                conn.acknowledge_received_data(event.flow_controlled_length,event.stream_id)
+                body.extend(event.data)
+            if isinstance(event,StreamEnded): end=event.stream_id
+        writer.write(conn.data_to_send())
+        await writer.drain()
+        if end is not None:
+            assert not client or success
+            return end,bytes(body)
+
+def h2_peer(writer,client):
+    assert writer.get_extra_info('ssl_object').selected_alpn_protocol()=='h2'
+    conn=H2Connection(config=H2Configuration(client_side=client))
+    conn.initiate_connection()
+    writer.write(conn.data_to_send())
+    return conn
+
+async def respond(reader,writer,tag,h2):
+    try:
+        if h2: conn=h2_peer(writer,False)
+        while True:
+            if h2:
+                sid,data=await read_h2(conn,reader,writer,False)
+                conn.send_headers(sid,[(b':status',b'200')])
+                conn.send_data(sid,tag+data,end_stream=True)
+                writer.write(conn.data_to_send())
+            else:
+                writer.write(tag+await reader.readexactly(SIZE))
+            await writer.drain()
+    except (OSError,EOFError):
+        pass
+    finally:
+        writer.close()
+
+async def ws_echo(ws,tag):
+    try:
+        async for message in ws: await ws.send(tag+message)
+    except websockets.ConnectionClosed: pass
+
+async def exchange(reader,writer,ws,h2,data):
+    if ws is not None:
+        await ws.send(data)
+        return await ws.recv()
+    if h2 is not None:
+        sid=h2.get_next_available_stream_id()
+        h2.send_headers(sid,[(b':method',b'POST'),(b':scheme',b'https'),
+                             (b':authority',b'server.test'),(b':path',b'/echo')])
+        h2.send_data(sid,data,end_stream=True)
+        writer.write(h2.data_to_send())
+        await writer.drain()
+        reply_id,body=await read_h2(h2,reader,writer,True)
+        assert reply_id==sid
+        return body
+    writer.write(data)
+    await writer.drain()
+    return await reader.readexactly(SIZE+1)
+
+async def worker(i,tls):
+    kind=i%3
+    ip=IPS[(i//3)%2]
+    port=18440+kind
+    group=KINDS[kind]
+    counts=stats[group]
+    last=None
+    sequence=0
+    await asyncio.sleep(i*.025)
+    while not stopping.is_set():
+        reader=writer=ws=h2=first=None
+        try:
+            if kind==1:
+                ws=await websockets.connect('wss://server.test:%d/'%port,host=ip,port=port,
+                    ssl=tls[1],server_hostname='server.test',open_timeout=4,close_timeout=.2,ping_interval=None)
+            else:
+                kw=dict(ssl=tls[2],server_hostname='server.test') if kind==2 else {}
+                reader,writer=await asyncio.wait_for(asyncio.open_connection(ip,port,**kw),4)
+                if kind==2: h2=h2_peer(writer,True)
+            tag=None
+            while not stopping.is_set():
+                sequence+=1
+                packet=i.to_bytes(4,'big')+sequence.to_bytes(4,'big')+os.urandom(SIZE-8)
+                reply=await asyncio.wait_for(exchange(reader,writer,ws,h2,packet),4)
+                assert reply[1:]==packet and reply[:1] in (b'A',b'B')
+                now=time.monotonic()
+                if first is None:
+                    first=now
+                    tag=reply[:1]
+                    counts['sessions']+=1
+                    if last is not None:
+                        counts['reconnected']+=1
+                        gaps[group]=max(gaps[group],now-last)
+                assert reply[:1]==tag
+                live[i]=(tag,now)
+                last=now
+                longest[group]=max(longest[group],now-first)
+                counts['echo']+=1
+                await asyncio.sleep(.8)
+        except (OSError,EOFError,asyncio.TimeoutError,websockets.ConnectionClosed) as err:
+            if not stopping.is_set():
+                counts['breaks' if first is not None else 'open_failed']+=1
+                counts[type(err).__name__]+=1
+        except Exception as err:
+            fatal.append((i,type(err).__name__))
+            return
+        finally:
+            live.pop(i,None)
+            if writer: writer.close()
+            if ws is not None: await ws.close()
+        await asyncio.sleep(.15+i%36*.022)
+
+async def main():
+    assert __debug__ and os.getuid()!=0 and os.getenv('GITHUB_ACTIONS')=='true'
+    assert os.getenv('GITHUB_REPOSITORY')=='naghuale/GOST2GO'
+    assert Path.home()==Path(os.environ['RUNNER_TEMP'])/'gost-lab'
+    soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft<2048: resource.setrlimit(resource.RLIMIT_NOFILE,(2048,hard))
+    tls=[None]
+    servers=[]
+    for kind in range(3):
+        ctx=None
+        if kind:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain('server.crt','server.key')
+            tls.append(ssl.create_default_context(cafile='ca.crt'))
+            if kind==2:
+                ctx.set_alpn_protocols(['h2'])
+                tls[2].set_alpn_protocols(['h2'])
+        for j,tag in enumerate((b'A',b'B')):
+            port=29500+kind*2+j
+            if kind==1:
+                server=await websockets.serve(lambda ws,t=tag:ws_echo(ws,t),HOST,port,ssl=ctx,ping_interval=None)
+            else:
+                async def handle(r,w,t=tag,h=kind==2): await respond(r,w,t,h)
+                server=await asyncio.start_server(handle,HOST,port,ssl=ctx,backlog=256)
+            servers.append(server)
+    tasks=[asyncio.create_task(worker(i,tls)) for i in range(N)]
+    path=''
+    start=time.monotonic()
+    while not Path('streams-stop').exists():
+        assert not fatal,fatal[:4]
+        assert all(not t.done() for t in tasks)
+        now=time.monotonic()
+        tags={tag for tag,stamp in live.values() if now-stamp<3}
+        if len(live)==N and len(tags)==1 and all(now-stamp<3 for _,stamp in live.values()):
+            tag=next(iter(tags)).decode()
+            if not path.endswith(tag):
+                path+=tag
+                print('STREAM simultaneous',N,path,round(now-start,2),flush=True)
+                Path('streams-'+path).touch()
+        await asyncio.sleep(.1)
+    stopping.set()
+    await asyncio.gather(*tasks)
+    for server in servers: server.close()
+    for group in KINDS:
+        print('STREAM report',group,dict(stats[group]),'longest',round(longest[group],2),
+              'max recovery gap',round(gaps[group],3),flush=True)
+    assert not fatal and path=='ABABA', (fatal[:4],path)
+    assert all(longest[g]>110 and stats[g]['echo']>10000 for g in KINDS)
+
+asyncio.run(main())

@@ -136,7 +136,18 @@ def watch(listener,old,primary=None,load=None):
             if proc.poll() is None: proc.kill()
             proc.wait(timeout=3)
 
+streams=smart and watcher
+
+def start_gate():
+    child=subprocess.Popen([sys.executable,'-IBu','-c',
+        'import asyncio,sys;sys.path.insert(0,sys.argv[1]);import udp_gate;'
+        'loop=asyncio.new_event_loop();server=loop.run_until_complete(udp_gate.serve(29082));'
+        'print("ready");loop.run_forever()',str(Path(udp_gate.__file__).parent)],stdout=subprocess.PIPE)
+    assert child.stdout.readline()==b'ready\n'
+    return child
+
 def failover():
+    global gate
     import ssl, threading, http.server
     class Health(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -151,7 +162,11 @@ def failover():
     if os.getenv('INTEGRATED')=='true':
         sys.path.insert(0,str(watch_binary.parents[4]/'tests'))
         from lab_load import Load
-        load=Load()
+        if streams:
+            from stream_control import StreamLoad
+            load=StreamLoad(Path(os.environ['RUNNER_TEMP'])/'quic-env/bin/python')
+        else:
+            load=Load()
     proxies=[]
     with socket.socket() as listener, http.server.ThreadingHTTPServer((HOST,24443),Health) as web:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -190,6 +205,10 @@ def failover():
                 if smart:
                     assert all(p.poll() is None for p in proxies)
                     load.slow = b'B'
+                    if streams:
+                        load.crash(gate,engine.ROOT,watcher_app)
+                        gate=start_gate()
+                        print('STREAM handler restarted by driver',flush=True)
                     for step,tag in [(2,b'A'),(3,b'B')]:
                         flag=Path(os.environ['RUNNER_TEMP'])/('step-'+str(step))
                         deadline=time.monotonic()+210
@@ -205,7 +224,9 @@ def failover():
                 if load: load.phase(b'A')
                 assert managed_pid()!=backup
                 assert json.loads((engine.ROOT/'xray.json').read_text())==json.loads((profiles/(HOST+'.json')).read_text())
-                if smart:
+                if streams:
+                    load.finish()
+                elif smart:
                     Path('quic-stop').touch()
                     assert client.wait(timeout=18)==0
                 proxies[1].terminate()
@@ -284,13 +305,9 @@ with tempfile.TemporaryDirectory() as tmp:
     if fallback:
         if os.getenv('INTEGRATED')=='true':
             import udp_gate
-            gate=subprocess.Popen([sys.executable,'-IBu','-c',
-                'import asyncio,sys;sys.path.insert(0,sys.argv[1]);import udp_gate;'
-                'loop=asyncio.new_event_loop();server=loop.run_until_complete(udp_gate.serve(29082));'
-                'print("ready");loop.run_forever()',str(Path(udp_gate.__file__).parent)],stdout=subprocess.PIPE)
+            gate=start_gate()
             try:
-                assert gate.stdout.readline()==b'ready\n'
-                if smart:
+                if smart and not streams:
                     python=Path(os.environ['RUNNER_TEMP'])/'quic-env/bin/python'
                     client=subprocess.Popen([python,'-IBu',Path(__file__).with_name('quic_soak.py')])
                     try:

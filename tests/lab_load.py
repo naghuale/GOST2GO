@@ -69,7 +69,7 @@ class Load:
                     self.gaps[ip]=max(self.gaps[ip],now-self.last.get(ip,now))
                     self.last[ip]=now
 
-    def start(self):
+    def publish_ports(self):
         path=Path.home()/'ports'
         path.with_suffix('.tmp').write_text(','.join(self.ports))
         path.with_suffix('.tmp').replace(path)
@@ -77,6 +77,9 @@ class Load:
             if (Path.home()/'pair-marker').exists(): break
             time.sleep(.1)
         assert (Path.home()/'pair-marker').exists()
+
+    def start(self):
+        self.publish_ports()
         if self.auxiliary:
             from smart_load import datagrams
             self.start_time=time.monotonic()
