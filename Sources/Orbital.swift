@@ -25,6 +25,7 @@ extension View {
 final class OrbitState: ObservableObject {
     @Published var selected = ""
     @Published var hovered = ""
+    @Published var switchedFrom = ""
     @Published var activeDetails: ProfileDetails?
     @Published var details: ProfileDetails?
     @Published var inspector: ProfileDetails?
@@ -67,7 +68,55 @@ private struct OrbitMotion<Content: View>: View {
     }
 }
 
+private struct SmartOrbitBridge: View {
+    let source: CGPoint
+    let target: CGPoint
+    let state: String
+    let incoming: Bool
+    let switching: Bool
+    let still: Bool
+
+    var body: some View {
+        let color = switching ? Color.orange : incoming ? Color.mint : Color.cyan
+        let dx = target.x - source.x
+        let dy = target.y - source.y
+        let mid = CGPoint(x:source.x + dx*0.5 - dy*0.16, y:source.y + dy*0.5 + dx*0.16)
+        return ZStack {
+            TimelineView(.animation(minimumInterval:1.0/24,paused:still || state.isEmpty)) { tick in
+                Canvas { ctx,_ in
+                    var arc = Path()
+                    arc.move(to:source)
+                    arc.addQuadCurve(to:target,control:mid)
+                    ctx.stroke(arc,with:.color(color.opacity(state.isEmpty ? 0.13 : 0.32)),lineWidth:5)
+                    ctx.stroke(arc,with:.color(color.opacity(state.isEmpty ? 0.45 : 0.95)),
+                               style:StrokeStyle(lineWidth:1.2,dash:state.isEmpty ? [4,5] : []))
+                    guard !state.isEmpty else { return }
+                    let duration = switching ? 0.85 : 1.8
+                    let phase = still ? 0.12 : tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy:duration)/duration
+                    for i in 0..<4 {
+                        let t = CGFloat((phase + Double(i)/4).truncatingRemainder(dividingBy:1))
+                        let u = incoming ? 1-t : t
+                        let x = source.x + dx*u - dy*0.32*u*(1-u)
+                        let y = source.y + dy*u + dx*0.32*u*(1-u)
+                        let dot = CGRect(x:x-2,y:y-2,width:4,height:4)
+                        ctx.fill(Path(ellipseIn:dot.insetBy(dx:-4,dy:-4)),with:.color(color.opacity(0.25)))
+                        ctx.fill(Path(ellipseIn:dot),with:.color(.white))
+                    }
+                }
+            }
+            if !state.isEmpty {
+                Text(state).font(.caption2.monospaced().bold()).foregroundStyle(color)
+                    .padding(.horizontal,9).padding(.vertical,4)
+                    .background(NexusTheme.canvas,in:Capsule())
+                    .overlay(Capsule().stroke(color.opacity(0.6)))
+                    .padding(8).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.bottomTrailing)
+            }
+        }.allowsHitTesting(false)
+    }
+}
+
 struct ProfilesView: View {
+
     @Environment(\.diagnose) private var diagnose
     @ObservedObject var model: ControlModel
     @StateObject private var groups = ProfileGroups()
@@ -127,6 +176,11 @@ struct ProfilesView: View {
                 GeometryReader { geo in
                     OrbitMotion(paused:orbitPause != nil, immediate:reduced || phase != .active || checks.running || orbit.inspector != nil) { rotation in
                         orbitStage(size:geo.size,rotation:rotation)
+                            .task(id:orbit.switchedFrom) {
+                                guard orbit.switchedFrom != "" else { return }
+                                do { try await Task.sleep(for:.seconds(4)) } catch { return }
+                                orbit.switchedFrom = ""
+                            }
                     }
                     .overlay(alignment:.topTrailing) {
                         if let reason = orbitPause {
@@ -285,6 +339,13 @@ struct ProfilesView: View {
             }
             if model.activeHost.isEmpty { Text("No active profile").foregroundStyle(.secondary) }
         }.clipShape(RoundedRectangle(cornerRadius: 16))
+        .onChange(of:model.activeHost) { old,new in
+            guard let plan=model.fallback, plan.smart, plan.hosts.contains(old), plan.hosts.contains(new) else {
+                orbit.switchedFrom = ""
+                return
+            }
+            orbit.switchedFrom = old
+        }
     }
 
     private var activeBadge: some View {
@@ -331,7 +392,16 @@ struct ProfilesView: View {
         let weight: CGFloat = selected ? 2 : 1
         return Group {
             if central { EmptyView() }
-            else {
+            else if let plan=model.fallback, plan.smart, model.tun, model.guardPending,
+                    plan.hosts.contains(model.activeHost), plan.hosts.contains(host), visible.contains(model.activeHost) {
+                let ru = interfaceLocale.language.languageCode?.identifier == "ru"
+                let changing = model.connection.phase == .reconnecting
+                let arrived = orbit.switchedFrom == host && !changing
+                let label = changing ? (ru ? "Смена выхода" : "Switching") :
+                    arrived ? (ru ? "Выход изменён" : "Exit changed") : model.smartProgress
+                SmartOrbitBridge(source:CGPoint(x:width/2,y:height/2),target:point,
+                                  state:label,incoming:arrived,switching:changing,still:reduced || phase != .active)
+            } else {
                 path.stroke(Color.cyan.opacity(opacity), lineWidth: weight)
                     .shadow(color: selected ? Color.cyan : Color.clear, radius: 5)
             }
