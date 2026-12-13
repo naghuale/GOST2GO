@@ -1,12 +1,18 @@
 name: Beta 1.2 isolated network
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      soak:
+        type: boolean
+        default: false
+        description: Five minute sustained run after burst
 permissions:
   contents: read
 jobs:
   network:
     if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/main'
     runs-on: macos-15
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -20,6 +26,8 @@ jobs:
           mkdir "$HOME"
           /usr/bin/python3 -IB tools/ci_cores.py
       - name: Test-only PF and dual-stack TUN
+        env:
+          SOAK: ${{ inputs.soak }}
         if: runner.environment == 'github-hosted'
         run: |
-          sudo -n /usr/bin/python3 -IBu tests/network_lab.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          sudo -n /usr/bin/python3 -IBu tests/network_lab.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$SOAK"

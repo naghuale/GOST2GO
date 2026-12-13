@@ -2,7 +2,7 @@
 import collections, concurrent.futures, json, os, select, socket, struct, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
-if (len(sys.argv)!=4 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdigit()
+if (len(sys.argv)!=5 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdigit()
     or not sys.argv[1].endswith('/_temp/gost-lab') or not __debug__ or os.getuid()!=0):
     sys.exit('Only for disposable network workflow')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
@@ -177,6 +177,12 @@ def experiment():
     xc=dict(log=dict(loglevel='warning'),inbounds=[dict(listen=local,port=19081,protocol='socks',
         settings=dict(udp=True,ip=local))],outbounds=[dict(protocol='freedom',
         settings=dict(redirect=local+':'+str(tcp.server_address[1])))])
+    password=os.urandom(24).hex()
+    xc['inbounds'].append(dict(protocol='shadowsocks',listen=local,port=19082,
+        settings=dict(method='aes-128-gcm',password=password,network='udp')))
+    config['outbounds'].append(dict(type='shadowsocks',tag='dns-link',server=local,server_port=19082,
+        method='aes-128-gcm',password=password))
+    config['route']['rules'].append(dict(network='udp',port=53,action='route',outbound='dns-link'))
     x=start(cores/'xray/26.11.9/xray',xc)
     sb=start(cores/'sing-box/1.14.9/sing-box',config)
     wait(lambda:routes(name))
@@ -190,7 +196,7 @@ def experiment():
         Trace('lo0',f'udp port {port}',query[12:])]
     time.sleep(1)
     def sample(i):
-        time.sleep(.025)
+        time.sleep(.025 if i<800 else .2)
         try:
             exchange(i+1000)
         except (OSError,AssertionError) as e:
@@ -198,15 +204,17 @@ def experiment():
     errors=collections.Counter()
     t=time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for j in range(4):
+        batches=34 if sys.argv[4]=="true" else 4
+        for j in range(batches):
             errors.update(e for e in pool.map(sample,range(j*200,(j+1)*200)) if e)
-            print('exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
+            fds=[sum(row[1:].isdigit() for row in cmd('/usr/sbin/lsof','-nP','-p',str(p.pid),'-Ff').splitlines() if row.startswith('f')) for p in (x,sb)]
+            print('fds',fds,'exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
     print('DNS unique at responder',len([i for i in received if i>=1000]))
     print('seconds',round(time.monotonic()-t,2),'errors',errors)
     time.sleep(1)
     for tr in traces: tr.stop()
     stages=[tr.ids[0] for tr in traces]+[received,sent]+[tr.ids[1] for tr in reversed(traces)]+[returned]
-    expected={1000+i for i in range(800) if i%4<2}
+    expected={1000+i for i in range(batches*200) if i%4<2}
     for label,seen in zip('tun socks upstream received sent upstreamBack socksBack tunBack client'.split(),stages):
         print('TRACE',label,len(expected & seen),'missing',sorted(expected-seen)[:12])
     assert not observe()
