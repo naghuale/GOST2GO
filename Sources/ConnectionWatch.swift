@@ -37,17 +37,7 @@ struct ConnectionWatch: View {
         let armed = model.autoReconnect && model.recovery.wanted && !model.tun
         let enabled = !model.busy && (armed ? network.online == true : active && scene == .active)
         let key = token.uuidString + String(enabled) + String(mixed) + "/\(armed)/\(network.revision)/\(network.exits)"
-        Color.clear.allowsHitTesting(false)
-            .task(id:key + (model.fallback?.id.uuidString ?? "") + model.activeHost + String(model.tun)) {
-                if let plan = model.fallback, network.online == true, !model.busy, model.tun == plan.guarded {
-                    await plan.run(model,network,graph)
-                }
-            }
-            .task(id:key + (model.fallback?.id.uuidString ?? "") + model.activeHost + String(model.tun) + String(model.guardPending)) {
-                if let plan = model.fallback, plan.smart, model.tun, model.guardPending, !model.busy {
-                    await plan.compare(model,network,graph)
-                }
-            }
+        planWatcher(key)
             .onChange(of:armed || model.fallback != nil,initial:true) { _, value in
                 network.enable(value)
                 if !value && model.connection.offline { model.connection.pathChanged(offline:false) }
@@ -116,6 +106,22 @@ struct ConnectionWatch: View {
             }
             .onChange(of:model.connection.phase,initial:true) { _, phase in
                 graph.track("Connection",phase.rawValue,.connect,failed:phase == .failed || phase == .degraded)
+            }
+    }
+
+    private func planWatcher(_ key:String) -> some View {
+        let planID = model.fallback?.id.uuidString ?? ""
+        let planKey = "\(key)/\(planID)/\(model.activeHost)/\(model.tun)/\(model.busy)"
+        return Color.clear.allowsHitTesting(false)
+            .task(id:planKey) {
+                if let plan = model.fallback, network.online == true, !model.busy, model.tun == plan.guarded {
+                    await plan.run(model,network,graph)
+                }
+            }
+            .task(id:planKey + String(model.guardPending)) {
+                if let plan = model.fallback, plan.smart, model.tun, model.guardPending, !model.busy {
+                    await plan.compare(model,network,graph)
+                }
             }
     }
 }
