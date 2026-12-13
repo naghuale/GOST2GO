@@ -65,7 +65,7 @@ class Zone:
 
 def aaaa(host):
     # Explicit record query through mDNSResponder even on IPv4-only hosts.
-    lib=C.CDLL('/usr/lib/libdns_sd.dylib')
+    lib=C.CDLL(None)
     ref=C.c_void_p()
     result=[]
     callback=C.CFUNCTYPE(None,C.c_void_p,C.c_uint32,C.c_uint32,C.c_int32,C.c_char_p,
