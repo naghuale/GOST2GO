@@ -205,7 +205,7 @@ def experiment():
     print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
-    if fault_load: inbound['udp_timeout']='5s'
+    if fault_load: inbound['stack']='system'
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     folder=base/'session-test'
     folder.mkdir()
@@ -320,7 +320,6 @@ def experiment():
                         elif kind=='TCP':
                             data=expected=b'T'+os.urandom(127)
                         else:
-                            data=b'G2U'+os.urandom(128)
                             data=b'G2U'+struct.pack('!H',index*10000+n)+os.urandom(96)
                             token=data[3:11]
                             expected=b'G2R'+data[3:]
