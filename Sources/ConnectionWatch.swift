@@ -36,7 +36,7 @@ struct ConnectionWatch: View {
         let token = model.connection.generation
         let armed = model.autoReconnect && model.recovery.wanted && !model.tun
         let enabled = !model.busy && (armed ? network.online == true : active && scene == .active)
-        let key = token.uuidString + String(enabled) + String(mixed) + "/\(armed)/\(network.revision)"
+        let key = token.uuidString + String(enabled) + String(mixed) + "/\(armed)/\(network.revision)/\(network.exits)"
         Color.clear.allowsHitTesting(false)
             .onChange(of:armed,initial:true) { _, value in
                 network.enable(value)
@@ -59,6 +59,7 @@ struct ConnectionWatch: View {
                     }.value
                     guard !Task.isCancelled, !controls.busy else { return }
                     let snapshot = result ?? .init(pid:nil,socks:false,mixed:nil)
+                    network.watch(armed && snapshot.socks ? snapshot.pid : nil)
                     if controls.connection.local != snapshot {
                         controls.connection.observe(snapshot,generation:token)
                     }
