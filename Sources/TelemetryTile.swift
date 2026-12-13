@@ -122,7 +122,9 @@ struct TelemetryTile: View {
             for (i,sample) in points.enumerated() {
                 guard let sample else { previous = nil; continue }
                 let fraction = points.count == 1 ? 1 : CGFloat(i)/CGFloat(points.count-1)
-                let point = CGPoint(x:2+(size.width-4)*fraction,y:2+(size.height-4)*(1-sample/peak))
+                let x: CGFloat = 2 + (size.width - 4) * fraction
+                let y: CGFloat = 2 + (size.height - 4) * CGFloat(1 - sample / peak)
+                let point = CGPoint(x:x,y:y)
                 if let previous {
                     let mid = (previous.x+point.x)/2
                     path.addCurve(to:point,control1:CGPoint(x:mid,y:previous.y),control2:CGPoint(x:mid,y:point.y))
