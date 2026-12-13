@@ -205,6 +205,7 @@ def experiment():
     print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
+    if fault_load: inbound['udp_timeout']='5s'
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     folder=base/'session-test'
     folder.mkdir()
@@ -262,6 +263,12 @@ def experiment():
         wait(lambda:routes(name))
         zone.verify(ips[0],wait,failover=True)
         assert not observe()
+        def tracing():
+            return [Trace(name,'udp and (port 53 or port 443)',query[12:-4]),
+                    Trace('lo0','udp and host 127.0.0.1 and (udp[8:4]=0x00000001 or udp[8:4]=0x00000004)',query[12:-4]),
+                    Trace('lo0',f'udp port {tcp.server_address[1]}',query[12:-4])]
+        spans=[]
+        missing=[]
         stop=threading.Event()
         counts=collections.Counter()
         misses=collections.Counter()
@@ -314,6 +321,7 @@ def experiment():
                             data=expected=b'T'+os.urandom(127)
                         else:
                             data=b'G2U'+os.urandom(128)
+                            data=b'G2U'+struct.pack('!H',index*10000+n)+os.urandom(96)
                             token=data[3:11]
                             expected=b'G2R'+data[3:]
                         portkey=(index,sock.getsockname()[1])
@@ -336,6 +344,8 @@ def experiment():
                     counts[stage,index,status]+=1
                     if status!='ok' and kind!='TCP' and stage in ('baseline','Xray-restored','both-restored'):
                         misses[kind,reused,token in (sent if index<2 else seen_echo)]+=1
+                        if token is not None:
+                            missing.append((index,token if index<2 else int.from_bytes(token[:2],'big')))
         threads=[threading.Thread(target=worker,args=(i,),daemon=True) for i in range(10)]
         for t in threads: t.start()
         def window(label,route,duration,up):
@@ -356,11 +366,14 @@ def experiment():
             if up: assert min(replies)>30
             else: assert not any(replies)
         try:
+            spans.append(tracing())
+            time.sleep(1)
             window('baseline',name,60,True)
             kill(x)
             window('Xray-down',name,8,False)
             x=start(cores/'xray/26.11.9/xray',xc)
             window('Xray-restored',name,60,True)
+            for tr in spans[-1]: tr.stop()
             kill(sb)
             wait(lambda:routes(fallback))
             window('TUN-down',fallback,8,False)
@@ -369,12 +382,22 @@ def experiment():
             x=start(cores/'xray/26.11.9/xray',xc)
             sb=start(cores/'sing-box/1.14.9/sing-box',config)
             wait(lambda:routes(name))
+            spans.append(tracing())
+            time.sleep(1)
             window('both-restored',name,60,True)
         finally:
             stop.set()
             for t in threads: t.join(3)
         for t in late: t.join(5)
         assert not any(t.is_alive() for t in late)
+        for tr in spans[-1]: tr.stop()
+        paths=collections.Counter()
+        for i,ident in missing:
+            hops=[]
+            for j in (0,1,2,2,1,0):
+                hops.append(int(any(ident in (segment[j].ids if i<2 else segment[j].echo)[int(len(hops)>=3)] for segment in spans)))
+            paths[''.join(map(str,hops))]+=1
+        print('UDP trace paths TUN SOCKS upstream and back',dict(paths))
         print('UDP followup totals',{k:v for k,v in counts.items() if k[0]=='late'})
         print('UDP misses kind reused at-responder',dict(misses))
         assert not any(t.is_alive() for t in threads)
