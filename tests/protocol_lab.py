@@ -113,6 +113,15 @@ def watch(listener,old,primary=None):
         if primary:
             primary.kill()
             primary.wait(timeout=4)
+            marker=flag.with_name("backup-ready")
+            for _ in range(850):
+                assert proc.poll() is None
+                if marker.exists(): break
+                time.sleep(.1)
+            assert marker.exists() and managed_pid()!=old
+            connect(listener).close()
+            print('PASS backup payload',round(time.monotonic()-started,2),'seconds')
+            return proc
         else:
             os.kill(old,signal.SIGKILL)
         assert proc.wait(timeout=85)==0
@@ -120,8 +129,9 @@ def watch(listener,old,primary=None):
         connect(listener).close()
         print('PASS automatic fallback' if primary else 'PASS automatic VLESS recovery',round(time.monotonic()-started,2),'seconds')
     finally:
-        if proc.poll() is None: proc.kill()
-        proc.wait(timeout=3)
+        if not primary or sys.exc_info()[0]:
+            if proc.poll() is None: proc.kill()
+            proc.wait(timeout=3)
 
 def failover():
     import ssl, threading, http.server
@@ -160,9 +170,22 @@ def failover():
                 assert proxies[-1].poll() is None
             engine.manage('xray','start',VERSION)
             connect(listener).close()
-            watch(listener,managed_pid(),proxies[0])
-            assert json.loads((engine.ROOT/'xray.json').read_text())==cfg
-            print('PASS backup configuration and payload')
+            watcher_app=watch(listener,managed_pid(),proxies[0])
+            try:
+                assert json.loads((engine.ROOT/'xray.json').read_text())==cfg
+                backup=managed_pid()
+                proxies.append(subprocess.Popen(proxies[0].args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+                started=time.monotonic()
+                assert watcher_app.wait(timeout=105)==0
+                assert managed_pid()!=backup
+                assert json.loads((engine.ROOT/'xray.json').read_text())==json.loads((profiles/(HOST+'.json')).read_text())
+                proxies[1].terminate()
+                proxies[1].wait(timeout=4)
+                connect(listener).close()
+                print('PASS primary restored after two probes',round(time.monotonic()-started,2),'seconds')
+            finally:
+                if watcher_app.poll() is None: watcher_app.kill()
+                watcher_app.wait(timeout=4)
         finally:
             for proxy in proxies:
                 proxy.terminate()

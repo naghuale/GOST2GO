@@ -39,7 +39,7 @@ struct ConnectionWatch: View {
         let key = token.uuidString + String(enabled) + String(mixed) + "/\(armed)/\(network.revision)/\(network.exits)"
         Color.clear.allowsHitTesting(false)
             .task(id:key + (model.fallback?.id.uuidString ?? "") + model.activeHost + String(model.tun)) {
-                if let plan = model.fallback, network.online == true, !model.busy, !model.tun {
+                if let plan = model.fallback, network.online == true, !model.busy, model.tun == plan.guarded {
                     await plan.run(model,network,graph)
                 }
             }

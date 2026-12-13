@@ -37,7 +37,11 @@ enum ProfileClipboard {
                 let handle = try FileHandle(forReadingFrom: url)
                 defer { try? handle.close() }
                 guard let bytes = try handle.read(upToCount: imageLimit + 1) else { throw Failure.imageFormat }
-                input = try decode(bytes)
+                if ["txt","json"].contains(url.pathExtension.lowercased()) {
+                    guard bytes.count <= 65536 else { throw Failure.tooLarge }
+                    guard let text = String(data:bytes,encoding:.utf8) else { throw Failure.format }
+                    input = text
+                } else { input = try decode(bytes) }
             }
             guard input.utf8.count <= 65536 else { throw Failure.tooLarge }
             guard !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.empty }

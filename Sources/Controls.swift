@@ -45,10 +45,10 @@ final class ControlModel: ObservableObject {
     @MainActor func openProfileImage() {
         guard !busy, preview == nil else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .tiff]
+        panel.allowedContentTypes = [.png, .jpeg, .tiff, .json, .plainText]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.prompt = "Read QR"
+        panel.prompt = uiText("Import")
         if panel.runModal() == .OK, let url = panel.url { reviewProfile(.file(url)) }
     }
 
@@ -196,7 +196,7 @@ final class ControlModel: ObservableObject {
             }
         }
     }
-    func command(_ key:String="",_ action:String="",_ version:String="", edit:String?=nil, automatic:Bool=false, acceptBridge:((String?)->Void)?=nil) {
+    func command(_ key:String="",_ action:String="",_ version:String="", edit:String?=nil, automatic:Bool=false, planID:UUID?=nil, acceptBridge:((String?)->Void)?=nil) {
         guard !busy,let script=Bundle.main.path(forResource:"engine",ofType:"py"),let helper=Bundle.main.url(forResource:"tun",withExtension:"py") else {return}
         guard !systemProxy.checking else { status = "Checking proxy listeners"; return }
         let fullRequest=key=="tun" && ["full","guard","preflight"].contains(action)
@@ -214,10 +214,17 @@ final class ControlModel: ObservableObject {
             systemProxy.refresh()
             guard !tun, !systemProxy.hasJournal else { status = "Stop TUN and restore System Proxy first"; return }
         }
+        if let planID {
+            guard let plan = fallback, plan.id == planID, plan.hosts.contains(version),
+                  plan.guarded == tun, action == (tun ? "guard-switch" : "switch-profile") else { return }
+        } else if action == "guard-switch" { return }
+        if key == "tun" && action != "preflight" && !(action == "guard" && fallback?.guarded == true) {
+            fallback = nil
+        }
         if automatic {
             guard autoReconnect, key == "xray", action == "start", !tun, recovery.wanted else { return }
         } else if key == "xray" && ["stop","choose","chain","pin","rollback","switch-profile","start","restart"].contains(action) {
-            fallback = nil
+            if planID == nil { fallback = nil }
             recovery.arm(false)
         }
         if key == "vault" {
@@ -245,6 +252,7 @@ final class ControlModel: ObservableObject {
         } else { restored = false }
         let secret=edit ?? (action=="profile" ? link : nil)
         if action=="profile" {link=""}
+        let reserve = action == "guard" && fallback?.guarded == true ? fallback?.backup : nil
         let iface=asks ? version : tunName, alternate=fullRequest ? policy : other, process=appName, direction=inverse ? "1":"0"
         let address=target, pin=engines["sing-box"]?.pin ?? ""
         if key=="xray" { connection.begin(automatic ? "restart" : action) }
@@ -273,7 +281,7 @@ final class ControlModel: ObservableObject {
                     var destination = address, owner = process, parameter = direction
                     if ["full","guard","preflight"].contains(action) {
                         let check = helper.deletingLastPathComponent().appendingPathComponent("full_tun.py")
-                        let parts = try invoke("/usr/bin/python3",["-I",check.path,pin,action,iface],input:alternate).split(separator:" ")
+                        let parts = try invoke("/usr/bin/python3",["-I",check.path,pin,action,iface] + (reserve.map { [$0] } ?? []),input:alternate).split(separator:" ")
                         guard parts.count == 3 else { throw CocoaError(.fileReadCorruptFile) }
                         destination = String(parts[0])
                         owner = String(parts[1])
@@ -361,6 +369,12 @@ final class ControlModel: ObservableObject {
                 self.connection.finish(active:snapshot["xray"]?.active, failed:commandFailed, refresh:key.isEmpty)
                 self.free=Array(unused.prefix(12));self.existing=interfaces; self.protectedProfiles=protected; self.profiles=names; self.archives=archived; self.activeHost=host;self.engines=snapshot; self.status=message; self.tun=loaded || pending
                 self.guardPending=pending
+                if let planID, self.fallback?.id == planID, commandFailed || host != version {
+                    self.fallback = nil
+                }
+                if let plan = self.fallback, plan.guarded && (loaded || pending) && !(loaded && pending) {
+                    self.fallback = nil
+                }
                 if pending { self.fullTun=true }
                  self.busy=false; self.refreshConfigs()}
         }

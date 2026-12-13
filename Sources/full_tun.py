@@ -19,12 +19,37 @@ def endpoint(cfg):
         raise ValueError()
     return ip
 
-def check(pin,raw,guarded,bridge=None):
+def pair(current,backup):
+    import profile_store
+    configs=[current,backup]
+    ips=','.join(endpoint(cfg) for cfg in configs)
+    ports=','.join(str(profile_store.server(cfg)['port']) for cfg in configs)
+    tun.guard_rules('utun0',ips,ports)
+    return ips,ports
+
+def verify_pair(raw):
+    ips,ports=pair(json.loads((engine.ROOT/'xray.json').read_bytes()),json.loads(raw))
+    interfaces={tun.route_to(ip).get('interface') for ip in tun.probes(ips)}
+    name,=interfaces
+    if not name or not name.startswith('utun') or tun.MARKER.stat().st_uid or tun.MARKER.read_text()!=tun.pair_digest(name,ips,ports):
+        raise ValueError('Guard pair changed')
+    uplinks={tun.route_to(ip).get('interface') for ip in ips.split(',')}
+    uplink,=uplinks
+    if not uplink or uplink.startswith('utun'):
+        raise ValueError('Invalid server route')
+
+def check(pin,raw,guarded,bridge=None,backup=None):
     pid=proxycheck.managed_pid('xray',19081)
     session=json.loads((engine.ROOT/'session.json').read_bytes())
     target=endpoint(session)
     settings=session['outbounds'][0]['settings']
     port=int((settings.get('vnext') or settings['servers'])[0]['port'])
+    if backup:
+        import profile_store
+        if not guarded: raise ValueError()
+        profile_store.unprotected(engine.ROOT,backup)
+        _,candidate=profile_store.read(engine.ROOT/'profiles'/(profile_store.valid(backup)+'.json'),backup)
+        target,port=pair(session,candidate)
     if pin not in tun.TRUST:
         raise ValueError()
     exe=engine.verified('sing-box',pin)
@@ -35,7 +60,7 @@ def check(pin,raw,guarded,bridge=None):
         if not bridge and 'ASK' in json.loads(raw).values():
             from transparent_ask import identity
             bridge='49152:'+identity()[1]
-        tun.application_rules(config,raw,tun.route_to(target).get('interface',''),guarded,bridge)
+        tun.application_rules(config,raw,tun.route_to(target.split(',')[0]).get('interface',''),guarded,bridge)
         path.write_text(json.dumps(config))
         subprocess.run([exe,'check','-c',path],cwd=tmp,check=True,timeout=10,capture_output=True)
     proxycheck.handshake('xray',19081,pid)
@@ -43,6 +68,6 @@ def check(pin,raw,guarded,bridge=None):
 
 if __name__=='__main__':
     try:
-        print(*check(sys.argv[1],sys.stdin.read(24577),sys.argv[2]=="guard",sys.argv[3] if len(sys.argv)>3 else None))
+        print(*check(sys.argv[1],sys.stdin.read(24577),sys.argv[2]=="guard",*sys.argv[3:]))
     except Exception:
         sys.exit('Check Xray, UDP, server IP, default routing and sing-box pin')

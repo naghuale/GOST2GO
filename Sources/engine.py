@@ -180,6 +180,10 @@ def launch(k,exe):
     time.sleep(1.5)
     check(running(k)[1],'Ядро остановилось после запуска')
 def manage(k,action,v):
+    guarded_switch=action=='guard-switch'
+    if guarded_switch:
+        action='switch-profile'
+        check(k==XR,'Xray only')
     state=ROOT/k/'state.json'
     data=json.loads(state.read_text()) if state.exists() else {}
     old=data.get('pin','')
@@ -216,7 +220,7 @@ def manage(k,action,v):
         if action!='switch-profile':
             check(not running(XR)[0], 'Stop Xray first')
         tun=subprocess.run(['/bin/launchctl','print','system/local.gost2go.utun'],capture_output=True,timeout=3)
-        check(tun.returncode==113, 'Stop TUN or verify service state first')
+        check((tun.returncode==0 and b'state = running' in tun.stdout) if guarded_switch else tun.returncode==113, 'Stop TUN or verify service state first')
     if action=='chain':
         check(k==XR,'Xray only')
         if not v:
@@ -289,6 +293,9 @@ def manage(k,action,v):
         from profile_switch import switch as switch_profile, SwitchError
         exe=verified(XR,old)
         def validate_profile(raw):
+            if guarded_switch:
+                from full_tun import verify_pair
+                verify_pair(raw)
             subprocess.run([exe,'run','-test','-format','json','-config','stdin:'],
                            input=raw,capture_output=True,timeout=20,check=True)
         def probe_profile(raw):
@@ -296,7 +303,12 @@ def manage(k,action,v):
             result=measure(raw,exe,lambda: False)
             state=subprocess.run(['/bin/launchctl','print','system/local.gost2go.utun'],
                                  capture_output=True,timeout=3)
-            check(state.returncode==113 and running(XR)[1], 'Service state changed')
+            if guarded_switch:
+                from full_tun import verify_pair
+                verify_pair(raw)
+                check(state.returncode==0 and b'state = running' in state.stdout and running(XR)[1], 'Guard service changed')
+            else:
+                check(state.returncode==113 and running(XR)[1], 'Service state changed')
             return result
         try:
             result=switch_profile(ROOT,v,live,validate_profile,probe_profile,

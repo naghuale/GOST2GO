@@ -1,4 +1,4 @@
-name: Beta 1.4 isolated network
+name: Beta 1.5 isolated network
 on:
   workflow_dispatch:
     inputs:

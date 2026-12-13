@@ -57,15 +57,21 @@ struct ServerGroupBar: View {
                 if groups.mode == .fallback {
                     Button("Auto Fallback") {
                         guard !blocked, !customRouting else { return }
-                        model.fallback = FallbackPlan(group:groups.current,hosts:names)
+                        model.fallback = FallbackPlan(group:groups.current,hosts:names,primary:model.activeHost)
                     }.disabled(blocked || names.count < 2 || !names.contains(model.activeHost))
+                    if names.count == 2 && names.contains(model.activeHost) {
+                        Button("Auto Fallback · Full TUN + Kill Switch") {
+                            guard !blocked, !customRouting else { return }
+                            model.fallback = FallbackPlan(group:groups.current,hosts:names,primary:model.activeHost,guarded:true)
+                        }.disabled(blocked)
+                    }
                 }
                 Button("Every 5 min") { control.approved = names; control.monitoring = true; run() }.disabled(blocked)
             }
         } message: {
             Text(uiText(groups.mode == .urlTest ? "Select the fastest HTTPS response." : "Select the first available server in priority order.") + " " +
                  uiText("Checks use api.ipify.org, which sees exit IPs. Switching a running Xray repeats the check and interrupts connections. The 5-minute mode runs only in Profiles.") +
-                 (groups.mode == .fallback && live ? uiText(" Auto Fallback checks every 30s across tabs. Two failures trigger one switch to a verified backup.") : ""))
+                 (groups.mode == .fallback && live ? uiText(" Auto Fallback checks every 30s across tabs. Two failures trigger failover. Two successful probes restore the primary. For guarded mode start Full TUN with Kill Switch next. Both server IPs bypass TUN and PF permits their service ports.") : ""))
         }
         .task(id:control.monitoring) {
             guard control.monitoring else { return }

@@ -178,12 +178,20 @@ def experiment():
             sent.add(int.from_bytes(data[:2],"big"))
     tcp=socketserver.ThreadingTCPServer((local,0),TCP)
     udp=socketserver.UDPServer((local,tcp.server_address[1]),UDP)
-    for server in (tcp,udp):
+    spare=socketserver.ThreadingTCPServer((local,0),TCP)
+    spare_udp=socketserver.UDPServer((local,spare.server_address[1]),UDP)
+    for server in (tcp,udp,spare,spare_udp):
         threading.Thread(target=server.serve_forever,daemon=True).start()
     wait(lambda:routes(fallback))
     probe('baseline',fallback,False)
     before={i:tun.route_to(i) for i in ips}
-    config=tun.full_config('1.1.1.1')
+    import ipaddress
+    pair='1.1.1.1,9.9.9.9'
+    config=tun.full_config(pair)
+    routeset=list(map(ipaddress.ip_network,config['inbounds'][0]['route_address']))
+    assert all(not any(ipaddress.ip_address(ip) in net for net in routeset) for ip in pair.split(','))
+    tun.pf('-nf','-',rules=tun.guard_rules(config['inbounds'][0]['interface_name'],pair,'443,8443'))
+    print('PASS two endpoint exclusions and PF syntax')
     inbound=config['inbounds'][0]
     name=inbound['interface_name']
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
@@ -222,8 +230,16 @@ def experiment():
             for n in range(4): exchange(100+i*4+n)
             kill(x)
             probe('core offline',name,True)
-            x=start(cores/'xray/26.11.9/xray',xc)
-            for n in range(4): exchange(200+i*4+n)
+            for server in (spare,tcp):
+                xc['outbounds'][0]['settings']['redirect']=local+':'+str(server.server_address[1])
+                x=start(cores/'xray/26.11.9/xray',xc)
+                tun.inspect_guard()
+                assert routes(name) and sb.poll() is None
+                for n in range(4): exchange((200 if server is tcp else 300)+i*4+n)
+                if server is spare:
+                    kill(x)
+                    probe('backup offline',name,True)
+            print('PASS backup and primary under scoped guard')
             kill(sb)
             wait(lambda:routes(fallback))
             tun.inspect_guard()

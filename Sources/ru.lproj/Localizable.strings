@@ -841,4 +841,9 @@
 "Switching unavailable with TUN, a chain or live custom rules." = "Переключение недоступно при TUN, цепочке или активных пользовательских правилах.";
 "Switching first checks HTTPS, then restarts Xray." = "При смене профиля сначала проверяется HTTPS, затем перезапускается Xray.";
 "Auto Fallback" = "Авторезерв";
-" Auto Fallback checks every 30s across tabs. Two failures trigger one switch to a verified backup." = " Авторезерв проверяет связь каждые 30 с во всех разделах. После двух ошибок переключается один раз на проверенный резерв.";
+" Auto Fallback checks every 30s across tabs. Two failures trigger failover. Two successful probes restore the primary. For guarded mode start Full TUN with Kill Switch next. Both server IPs bypass TUN and PF permits their service ports." = " Авторезерв проверяет связь каждые 30 с во всех разделах. Две ошибки включают резерв. Две успешные проверки возвращают основной сервер. Для защищённого режима запустите Full TUN с Kill Switch. Оба IP исключаются из TUN, PF разрешает их сервисные порты.";
+"Primary" = "Основной";
+"Backup" = "Резерв";
+"Start guarded TUN" = "Ожидание TUN";
+"Import QR, JSON or TXT" = "Импорт QR, JSON или TXT";
+"Auto Fallback · Full TUN + Kill Switch" = "Авторезерв · Full TUN + Kill Switch";

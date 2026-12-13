@@ -66,7 +66,7 @@ struct ProfilesView: View {
                 profileHeaderTitle
                 if let plan = model.fallback {
                     Button { model.fallback = nil } label: {
-                        Label("Auto Fallback",systemImage:"stop.circle.fill")
+                        Label(uiText(plan.guarded && !model.tun ? "Start guarded TUN" : model.activeHost == plan.primary ? "Primary" : "Backup"),systemImage:"stop.circle.fill")
                     }.foregroundStyle(NexusTheme.signal).help(uiText("Stop monitoring") + " · " + plan.group)
                 }
                 Spacer()
@@ -442,7 +442,7 @@ struct ProfilesView: View {
             Button { model.openProfileImage() } label: {
                 Label("QR…", systemImage: "qrcode.viewfinder")
             }.disabled(locked || model.systemProxy.checking)
-                .help("Import a QR image from a file")
+                .help("Import QR, JSON or TXT")
             Button("Review", action: reviewInput)
                 .disabled(locked || model.link.isEmpty || model.systemProxy.checking).neonEdge()
         }
@@ -541,7 +541,15 @@ struct ProfilesView: View {
                     Circle().fill(RadialGradient(colors: [.white.opacity(0.9), .cyan.opacity(0.65), Color(red: 0.05, green: 0.20, blue: 0.34), NexusTheme.canvas], center: .topLeading, startRadius: 0, endRadius: size))
                     Circle().strokeBorder(checks.tint(host).opacity(0.9), lineWidth: checks.results[host] == nil && checks.current != host ? 1 : 3)
                     Image(systemName: model.protectedProfiles.contains(host) ? "lock.fill" : central ? "bolt.fill" : "server.rack").font(.system(size: size * 0.34)).foregroundStyle(.white)
-                    if checks.winner == host {
+                    if let plan = model.fallback, plan.hosts.contains(host) {
+                        let tint = host == plan.primary ? NexusTheme.accent : Color.orange
+                        Circle().stroke(tint,style:StrokeStyle(lineWidth:1.6,dash:[5,4]))
+                            .padding(-10).shadow(color:tint,radius:4)
+                        Image(systemName:host == plan.primary ? "star.fill" : "arrow.triangle.2.circlepath")
+                            .foregroundStyle(tint).padding(4).background(NexusTheme.canvas,in:Circle())
+                            .offset(x:size*0.43,y:-size*0.43)
+                            .help(uiText(host == plan.primary ? "Primary" : "Backup"))
+                    } else if checks.winner == host {
                         Circle().stroke(NexusTheme.signal,style:StrokeStyle(lineWidth:2,dash:[4,3]))
                             .padding(-10).shadow(color:NexusTheme.signal,radius:5)
                         Image(systemName:"crown.fill").foregroundStyle(NexusTheme.signal)

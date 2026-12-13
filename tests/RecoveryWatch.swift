@@ -41,21 +41,25 @@ import SwiftUI
             groups.mode = .fallback
             m.profiles = hosts
             m.activeHost = hosts[0]
-            m.fallback = FallbackPlan(group:"lab",hosts:hosts)
+            m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0])
         }
         let view = ConnectionWatch(model:m,meter:Telemetry(),graph:GraphState())
         let w = NSWindow(contentViewController:NSHostingController(rootView:view))
         w.setContentSize(NSSize(width:100,height:50))
         w.orderFrontRegardless()
-        let deadline = Date().addingTimeInterval(80)
+        let deadline = Date().addingTimeInterval(190)
         var ready = false
+        var backupPID:Int?
         while Date() < deadline {
             RunLoop.main.run(until:Date().addingTimeInterval(0.1))
             guard !m.busy, let state=m.connection.local, state.socks, let pid=state.pid else { continue }
             if !ready && pid == old {
                 ready = true
                 try Data().write(to:URL(fileURLWithPath:tmp+"/watch-ready"),options:.withoutOverwriting)
-            } else if ready && pid != old && (fallback ? m.activeHost == "127.0.0.1~2" : m.recovery.attempts > 0) {
+            } else if fallback && ready && pid != old && m.activeHost == "127.0.0.1~2" && backupPID == nil {
+                backupPID = pid
+                try Data().write(to:URL(fileURLWithPath:tmp+"/backup-ready"),options:.withoutOverwriting)
+            } else if ready && pid != old && (fallback ? backupPID != nil && pid != backupPID && m.activeHost == "127.0.0.1" : m.recovery.attempts > 0) {
                 print("PASS ConnectionWatch new healthy PID, attempts",m.recovery.attempts)
                 return
             }

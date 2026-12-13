@@ -14,17 +14,17 @@ EXCLUDED = ('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
             '169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','198.18.0.0/15',
             '224.0.0.0/3','2002::/16','2001::/32')
 def full_config(endpoint):
-    if parse_targets(endpoint) != [endpoint]:
-        raise ValueError('Expected one public IP')
-    ip = ipaddress.ip_address(endpoint)
+    endpoints = parse_targets(endpoint)
+    if len(endpoints)>2 or endpoints != endpoint.split(','):
+        raise ValueError('Expected one or two distinct public IPs')
     routes = list(map(ipaddress.ip_network, ('0.0.0.0/0','2000::/3')))
-    for hole in map(ipaddress.ip_network, (*EXCLUDED,endpoint)):
+    for hole in map(ipaddress.ip_network, (*EXCLUDED,*endpoints)):
         parent = next((net for net in routes if net.version == hole.version and hole.subnet_of(net)),None)
         if parent is None:
             raise ValueError('Unsupported endpoint')
         routes.remove(parent)
         routes.extend(parent.address_exclude(hole))
-    config = make_config(endpoint)
+    config = make_config(endpoints[0])
     config['inbounds'][0].update(address=['198.19.255.253/32','fdfe:dcba:9876::1/128'],
                                  route_address=list(map(str,routes)))
     config['route']={'rules':[{'process_name':['xray','sing-box'],'action':'reject'}],
@@ -85,8 +85,8 @@ def route_to(ip):
     return dict(re.findall(r'^\s*(interface|gateway):\s*(\S+)',result.stdout,re.M))
 
 def probes(endpoint):
-    return [next(ip for ip in pair if ipaddress.ip_address(ip)!=ipaddress.ip_address(endpoint))
-            for pair in [('1.1.1.1','8.8.8.8'),('2606:4700:4700::1111','2001:4860:4860::8888')]]
+    return [next(ip for ip in pair if ip not in endpoint.split(','))
+            for pair in [('1.1.1.1','8.8.8.8','9.9.9.9'),('2606:4700:4700::1111','2001:4860:4860::8888','2620:fe::fe')]]
 
 def check_listener(pid):
     if not re.fullmatch('[1-9][0-9]{0,8}',pid):
@@ -107,14 +107,22 @@ def job_active():
 
 # Keep this inside the isolated root helper. No configuration or rule text from the UI.
 MARKER=Path('/private/var/run/local.gost2go.guard')
+def pair_digest(name,targets,ports):
+    pairs=sorted(zip(targets.split(','),ports.split(',')))
+    return hashlib.sha256(json.dumps([name,pairs]).encode()).hexdigest()
+
 def guard_rules(name,target,port):
-    if not re.fullmatch(r'utun[0-9]{1,3}',name) or parse_targets(target)!=[target]:
+    targets=parse_targets(target)
+    ports=port.split(',')
+    if (not re.fullmatch(r'utun[0-9]{1,3}',name) or targets!=target.split(',')
+            or len(targets)>2 or len(ports)!=len(targets)):
         raise ValueError('Invalid guard interface or IP')
-    if not re.fullmatch('[1-9][0-9]{0,4}',port) or int(port)>65535 or int(port) in (53,853,5353,5355):
+    if any(not re.fullmatch('[1-9][0-9]{0,4}',p) or int(p)>65535 or int(p) in (53,853,5353,5355) for p in ports):
         raise ValueError('Unsupported server port')
     return (f'table <g2g> const {{ 127.0.0.0/8, ::1, {target} }}\n'
             f'block drop out quick on ! {name} proto {{ tcp udp }} from any to ! <g2g>\n'
-            f'block drop out quick proto {{ tcp udp }} from any to {target} port != {port}\n')
+            + ''.join(f'block drop out quick proto {{ tcp udp }} from any to {ip} port != {p}\n'
+                      for ip,p in zip(targets,ports)))
 
 def pf(*args,rules=None):
     cmd=subprocess.run(['/sbin/pfctl',*args],input=rules,capture_output=True,text=True,
@@ -266,7 +274,9 @@ def main():
     full=action in ('full','guard')
     config=full_config(target) if full else make_config(target,name,other,process,inverse)
     if full:
-        uplink=route_to(target).get('interface','')
+        targets=parse_targets(target)
+        if len(targets)>1 and action!='guard': raise ValueError('Pair requires guard')
+        uplink=route_to(targets[0]).get('interface','')
         token=application_rules(config,other,uplink,action=='guard',name)
     name=config["inbounds"][0]["interface_name"]
     folder=Path(tempfile.mkdtemp(dir=BASE,prefix='session-'))
@@ -284,8 +294,8 @@ def main():
             RunAtLoad=True,WorkingDirectory=str(folder),StandardErrorPath=str(folder/'error.log'))))
         if full:
             check_listener(process)
-            before={ip:route_to(ip) for ip in [target,*probes(target)]}
-            if not uplink or before[target].get('interface')!=uplink or any(r.get('interface','').startswith('utun') for r in before.values()):
+            before={ip:route_to(ip) for ip in [*targets,*probes(target)]}
+            if not uplink or any(before[ip].get('interface')!=uplink for ip in targets) or any(r.get('interface','').startswith('utun') for r in before.values()):
                 raise RuntimeError('Check uplink and other tunnels')
             (folder/'recovery.json').write_text(json.dumps(dict(name=name,before=before)))
         if action=='guard':
@@ -297,10 +307,16 @@ def main():
             raise RuntimeError((folder/'error.log').read_text()[-500:])
         if full:
             check_listener(process)
-            if route_to(target)!=before[target] or any(route_to(ip).get('interface')!=name for ip in probes(target)):
+            if any(route_to(ip)!=before[ip] for ip in targets) or any(route_to(ip).get('interface')!=name for ip in probes(target)):
                 raise RuntimeError('Full TUN route check failed')
             if action=='guard':
                 inspect_guard()
+                if len(targets)==2:
+                    marker=BASE/'pair.tmp'
+                    with marker.open('x') as out:
+                        out.write(pair_digest(name,target,inverse))
+                        os.fchmod(out.fileno(),0o644)
+                    marker.replace(MARKER)
             if token:
                 print('ASK '+token)
                 return
