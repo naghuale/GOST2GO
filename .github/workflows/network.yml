@@ -1,7 +1,11 @@
-name: Beta 1.3 isolated network
+name: Beta 1.4 isolated network
 on:
   workflow_dispatch:
     inputs:
+      resilience:
+        type: boolean
+        default: false
+        description: Pre-existing sockets and repeated TUN changes
       soak:
         type: boolean
         default: false
@@ -27,7 +31,8 @@ jobs:
           /usr/bin/python3 -IB tools/ci_cores.py
       - name: Test-only PF and dual-stack TUN
         env:
+          RESILIENCE: ${{ inputs.resilience }}
           SOAK: ${{ inputs.soak }}
         if: runner.environment == 'github-hosted'
         run: |
-          sudo -n /usr/bin/python3 -IBu tests/network_lab.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$SOAK"
+          sudo -n /usr/bin/python3 -IBu tests/network_lab.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$SOAK" "$RESILIENCE"

@@ -2,7 +2,7 @@
 import collections, concurrent.futures, json, os, select, socket, struct, subprocess, sys, time
 from pathlib import Path
 from unittest.mock import patch
-if (len(sys.argv)!=5 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdigit()
+if (len(sys.argv)!=6 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdigit()
     or not sys.argv[1].endswith('/_temp/gost-lab') or not __debug__ or os.getuid()!=0):
     sys.exit('Only for disposable network workflow')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
@@ -116,7 +116,7 @@ def echo_udp(n):
         s.send(data)
         assert s.recv(1024)==b'G2R'+data[3:]
 
-def established(victim,route):
+def established(victim,route,activate=None):
     from contextlib import ExitStack
     with ExitStack() as stack:
         sockets=[]
@@ -132,7 +132,10 @@ def established(victim,route):
             assert s.recv(1024)==(data[:2]+bytes.fromhex('8180')+data[4:] if dns else (b'G2R-live' if i>=4 else data))
             sockets.append(s)
         assert not observe()
-        kill(victim)
+        if activate:
+            activate()
+        else:
+            kill(victim)
         for attempt in range(2):
             if attempt: wait(lambda:routes(route))
             for i,s in enumerate(sockets):
@@ -143,7 +146,7 @@ def established(victim,route):
                 except OSError: pass
             assert not observe(), 'existing connection escaped'
         assert not received.intersection({600,601}) and not escaped
-        print('PASS established',Path(victim.args[0]).name,'TCP and UDP both families')
+        print('PASS established','before PF' if activate else Path(victim.args[0]).name,'TCP and UDP both families')
 
 escaped=[]
 def experiment():
@@ -187,17 +190,50 @@ def experiment():
     folder=base/'session-test'
     folder.mkdir()
     (folder/'recovery.json').write_text(json.dumps(dict(name=name,before=before)))
-    # Restrict the application's egress block to two documentation addresses.
-    rule=tun.guard_rules(name,'1.1.1.1','443').splitlines()[1]
-    assert rule.endswith('to ! <g2g>')
-    scoped=rule.replace('to ! <g2g>','to { '+', '.join(ips)+' }')+'\n'
-    with patch.object(tun,'guard_rules',return_value=scoped):
-        tun.arm_guard(name,'1.1.1.1','443')
-    probe('armed',fallback,True)
     xc=dict(log=dict(loglevel='warning'),inbounds=[dict(listen=local,port=19081,protocol='socks',
         settings=dict(udp=True,ip=local))],outbounds=[dict(protocol='freedom',sendThrough=local,
         settings=dict(redirect=local+':'+str(tcp.server_address[1])))])
     x=start(cores/'xray/26.11.9/xray',xc)
+    def arm(allowed):
+        rule=tun.guard_rules(allowed,'1.1.1.1','443').splitlines()[1]
+        assert rule.endswith('to ! <g2g>')
+        scoped=rule.replace('to ! <g2g>','to { '+', '.join(ips)+' }')+'\n'
+        with patch.object(tun,'guard_rules',return_value=scoped):
+            tun.arm_guard(allowed,'1.1.1.1','443')
+
+    if sys.argv[5]=='true':
+        # The old uplink is itself a disposable echo TUN, not the runner NIC.
+        old=start(cores/'sing-box/1.14.9/sing-box',config)
+        wait(lambda:routes(name))
+        new=tun.full_config('1.1.1.1')['inbounds'][0]['interface_name']
+        assert new!=name
+        print('preexisting uplink',name,'protected interface',new)
+        established(old,name,lambda:arm(new))
+        tun.inspect_guard()
+        kill(old)
+        wait(lambda:routes(fallback))
+        name=new
+        inbound['interface_name']=name
+        (folder/'recovery.json').write_text(json.dumps(dict(name=name,before=before)))
+        for i in range(5):
+            probe('between tunnels',fallback,True)
+            sb=start(cores/'sing-box/1.14.9/sing-box',config)
+            wait(lambda:routes(name))
+            for n in range(4): exchange(100+i*4+n)
+            kill(x)
+            probe('core offline',name,True)
+            x=start(cores/'xray/26.11.9/xray',xc)
+            for n in range(4): exchange(200+i*4+n)
+            kill(sb)
+            wait(lambda:routes(fallback))
+            tun.inspect_guard()
+            print('PASS restart cycle',i+1)
+        kill(x)
+        tun.stop(True)
+        probe('recovery',fallback,False)
+        return {}
+    arm(name)
+    probe('armed',fallback,True)
     sb=start(cores/'sing-box/1.14.9/sing-box',config)
     wait(lambda:routes(name))
     print('dual stack',name)
