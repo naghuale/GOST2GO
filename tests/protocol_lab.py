@@ -1,0 +1,160 @@
+"""Private cross-core TCP interoperability. No trusted roots installed on the host."""
+import base64, hashlib, json, os, secrets, signal, socket, struct, subprocess, sys
+import tempfile, time, uuid
+from pathlib import Path
+if not (__debug__ and os.getuid()!=0 and os.getenv('GITHUB_ACTIONS')=='true'
+        and os.getenv('GITHUB_REPOSITORY')=='naghuale/GOST2GO'
+        and Path.home()==Path(os.environ['RUNNER_TEMP'])/'gost-lab'):
+    sys.exit('Only in the unprivileged GitHub lab')
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
+import engine, profile
+
+HOST='127.0.0.1'
+VERSION='26.11.9'
+XR=engine.ROOT/'xray'/VERSION/'xray'
+SB=engine.ROOT/'sing-box/1.14.9/sing-box'
+engine.domain='gui/'+str(os.getuid())
+os.umask(0o077)
+
+def certs():
+    def run(*args):
+        subprocess.run(['openssl',*args],check=True,capture_output=True,timeout=15)
+    run('req','-new','-newkey','rsa:2048','-nodes','-x509','-days','1',
+        '-keyout','ca.key','-out','ca.crt','-subj','/CN=Disposable Lab CA')
+    run('req','-new','-newkey','rsa:2048','-nodes','-keyout','server.key',
+        '-out','request','-subj','/CN=server.test')
+    Path('ext').write_text('subjectAltName=DNS:server.test\nextendedKeyUsage=serverAuth\n')
+    run('x509','-req','-in','request','-CA','ca.crt','-CAkey','ca.key','-set_serial','2',
+        '-days','1','-extfile','ext','-out','server.crt')
+
+def read(s,n):
+    buf=b''
+    while len(buf)<n:
+        chunk=s.recv(n-len(buf))
+        if not chunk: raise EOFError()
+        buf+=chunk
+    return buf
+
+def connect(listener):
+    s=socket.create_connection((HOST,19081),timeout=4)
+    try:
+        s.sendall(bytes([5,1,0]))
+        assert read(s,2)==bytes([5,0])
+        s.sendall(bytes([5,1,0,1])+socket.inet_aton(HOST)+struct.pack('!H',listener.getsockname()[1]))
+        assert read(s,4)==bytes([5,0,0,1])
+        read(s,6)
+        payload=secrets.token_bytes(128)
+        s.sendall(payload)
+        peer,addr=listener.accept()
+        with peer:
+            peer.settimeout(4)
+            assert addr[0]==HOST and read(peer,len(payload))==payload
+            peer.sendall(payload[::-1])
+            assert read(s,len(payload))==payload[::-1]
+        return s
+    except BaseException:
+        s.close()
+        raise
+
+def fixture(kind,port):
+    pwd=secrets.token_hex(18)
+    uid=str(uuid.uuid4())
+    dst=f'{HOST}:{port}'
+    server=dict(type=kind,listen=HOST,listen_port=port)
+    if kind=='shadowsocks':
+        server.update(method='aes-128-gcm',password=pwd)
+        link=f'ss://aes-128-gcm:{pwd}@{dst}'
+    elif kind=='vmess':
+        server.update(users=[dict(uuid=uid)])
+        blob=json.dumps(dict(id=uid,add=HOST,port=port,tls='tls',net='tcp',sni='server.test'))
+        link='vmess://'+base64.b64encode(blob.encode()).decode()
+    elif kind=='vless':
+        server.update(users=[dict(uuid=uid)])
+        link=f'vless://{uid}@{dst}?security=tls&sni=server.test'
+    elif kind=='trojan':
+        server.update(users=[dict(password=pwd)])
+        link=f'trojan://{pwd}@{dst}?sni=server.test'
+    else:
+        server.update(users=[dict(username='lab',password=pwd)])
+        link=f'socks5://lab:{pwd}@{dst}' if kind=='socks' else f'https://lab:{pwd}@{dst}?sni=server.test'
+    outbound,meta=profile.parse_profile(link)
+    assert meta['kind']==kind and meta['host']==HOST
+    if kind not in ('socks','shadowsocks'):
+        server['tls']=dict(enabled=True,certificate_path='server.crt',key_path='server.key')
+        tls=outbound['streamSettings']['tlsSettings']
+        tls.update(disableSystemRoot=True,certificates=[dict(usage='verify',
+            certificate=Path('ca.crt').read_text().splitlines())])
+    return server,outbound
+
+def managed_pid():
+    pid=engine.process('xray')
+    if not pid:
+        state=engine.call('/bin/launchctl','print',engine.domain+'/'+engine.label('xray'))
+        import re
+        pid=int(re.search(r'(?m)^\s*pid = (\d+)',state)[1])
+    assert engine.identity(pid)==str(XR)
+    return pid
+
+def case(kind):
+    with socket.socket() as listener:
+        listener.bind((HOST,0))
+        listener.listen()
+        listener.settimeout(5)
+        with socket.socket() as reserve:
+            reserve.bind((HOST,0))
+            server,outbound=fixture(kind,reserve.getsockname()[1])
+        engine.save(Path('server.json'),dict(inbounds=[server],outbounds=[dict(type='direct',tag='echo')],
+            route=dict(rules=[dict(ip_cidr=['127.0.0.1/32'],port=listener.getsockname()[1],
+                                   action='route',outbound='echo'),dict(action='reject')])))
+        cfg=dict(inbounds=[dict(listen=HOST,port=19081,protocol='socks',settings=dict(udp=True))],
+                 outbounds=[outbound])
+        engine.save(engine.ROOT/'xray.json',cfg)
+        proxy=subprocess.Popen([SB,'run','-c','server.json'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(.5)
+            assert proxy.poll() is None, 'server startup'
+            engine.manage('xray','start',VERSION)
+            connect(listener).close()
+            assert proxy.poll() is None
+            print('PASS roundtrip',kind)
+            if kind=='vless':
+                old=managed_pid()
+                os.kill(old,signal.SIGKILL)
+                for _ in range(60):
+                    if not engine.running('xray')[1]: break
+                    time.sleep(.1)
+                assert not engine.running('xray')[1]
+                started=time.monotonic()
+                engine.manage('xray','recover',VERSION)
+                assert managed_pid()!=old
+                connect(listener).close()
+                print('PASS engine recover',round(time.monotonic()-started,2),'seconds')
+                proxy.kill()
+                proxy.wait(timeout=4)
+                try: connect(listener).close()
+                except (OSError,AssertionError,EOFError): pass
+                else: raise AssertionError('unexpected bypass')
+                proxy=subprocess.Popen([SB,'run','-c','server.json'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                time.sleep(.7)
+                connect(listener).close()
+                print('PASS server restart')
+        finally:
+            proxy.terminate()
+            proxy.wait(timeout=5)
+            engine.stop('xray')
+
+assert not engine.running('xray')[0]
+engine.save(XR.parent/'hash.json',{'xray':hashlib.sha256(XR.read_bytes()).hexdigest()})
+engine.save(XR.parent.parent/'state.json',dict(pin=VERSION))
+failures=[]
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    certs()
+    for kind in ('socks','http','shadowsocks','vmess','trojan','vless'):
+        try: case(kind)
+        except Exception as e:
+            import traceback
+            print('FAIL',kind,type(e).__name__,[(Path(r.filename).name,r.lineno) for r in traceback.extract_tb(e.__traceback__)])
+            failures.append(kind)
+    os.chdir(Path.home())
+assert not failures,failures
