@@ -212,12 +212,14 @@ def experiment():
             return (ips[i%2],'DNS' if i%4<2 else 'TCP',type(e).__name__)
     errors=collections.Counter()
     t=time.monotonic()
+    def metrics(phase):
+        fds=[sum(row[1:].isdigit() for row in cmd('/usr/sbin/lsof','-nP','-p',str(p.pid),'-Ff').splitlines() if row.startswith('f')) for p in (x,sb)]
+        print('fds',fds,'phase',phase,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        batches=34 if sys.argv[4]=="true" else 4
+        batches=64 if sys.argv[4]=="true" else 4
         for j in range(batches):
             errors.update(e for e in pool.map(sample,range(j*200,(j+1)*200)) if e)
-            fds=[sum(row[1:].isdigit() for row in cmd('/usr/sbin/lsof','-nP','-p',str(p.pid),'-Ff').splitlines() if row.startswith('f')) for p in (x,sb)]
-            print('fds',fds,'exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
+            metrics((j+1)*200)
     print('DNS unique at responder',len([i for i in received if i>=1000]))
     print('seconds',round(time.monotonic()-t,2),'errors',errors)
     time.sleep(1)
@@ -231,6 +233,10 @@ def experiment():
     print('PASS 64 UDP 443 IDs each direction at all three boundaries')
     if any(expected-seen for seen in stages): errors['incomplete trace']+=1
     assert not observe()
+    if batches>4:
+        for tick in range(1,7):
+            time.sleep(10)
+            metrics('idle-'+str(10*tick))
     established(x,name)
     probe('Xray down',name,True)
     x=start(cores/'xray/26.11.9/xray',xc)

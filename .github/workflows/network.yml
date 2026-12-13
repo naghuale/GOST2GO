@@ -1,18 +1,18 @@
-name: Beta 1.2 isolated network
+name: Beta 1.3 isolated network
 on:
   workflow_dispatch:
     inputs:
       soak:
         type: boolean
         default: false
-        description: Five minute sustained run after burst
+        description: Long run plus one minute idle
 permissions:
   contents: read
 jobs:
   network:
     if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/main'
     runs-on: macos-15
-    timeout-minutes: 15
+    timeout-minutes: 28
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
