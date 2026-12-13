@@ -135,7 +135,7 @@ def record(host,qtype):
     @callback
     def answer(_,flags,index,error,name,kind,cls,size,data,ttl,context):
         if not error and kind==qtype and cls==1 and size==(16 if kind==28 else 4) and data:
-            result.append(socket.inet_ntop(socket.AF_INET6 if kind==28 else socket.AF_INET,C.string_at(data,16)))
+            result.append(socket.inet_ntop(socket.AF_INET6 if kind==28 else socket.AF_INET,C.string_at(data,size)))
     assert lib.DNSServiceQueryRecord(C.byref(ref),0,0,host.encode(),qtype,1,answer,None)==0
     try:
         fd=lib.DNSServiceRefSockFD(ref)
