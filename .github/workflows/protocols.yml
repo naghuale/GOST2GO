@@ -1,4 +1,4 @@
-name: Beta 1.8 protocols and recovery
+name: Beta 2.0 Smart dual-stack lab
 on:
   workflow_dispatch:
     inputs:
@@ -18,9 +18,11 @@ permissions:
   contents: read
 jobs:
   network:
-    if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/main'
+    if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/lab/beta-2.0' && inputs.integrated
     runs-on: macos-15
-    timeout-minutes: 8
+    env:
+      SMART_LAB: "true"
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

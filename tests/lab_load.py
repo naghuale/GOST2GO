@@ -18,6 +18,11 @@ class Echo(socketserver.BaseRequestHandler):
 
 class Load:
     def __init__(self):
+        self.auxiliary=[]
+        self.slow=b'A'
+        self.dns=collections.Counter()
+        self.stun=collections.Counter()
+        self.uploads=collections.Counter()
         self.count=collections.Counter()
         self.stopped=threading.Event()
         self.servers=[]
@@ -34,7 +39,11 @@ class Load:
         self.ports.append(str(port))
         threading.Thread(target=server.serve_forever,daemon=True).start()
         match=dict(ip_cidr=[targets[0]+'/32',targets[1]+'/128'],port=443)
-        return [dict(**match,action='route',outbound='echo',
+        extra=[]
+        if hasattr(self,'tls'):
+            from smart_load import attach
+            extra=attach(self,server.tag,match['ip_cidr'])
+        return extra+[dict(**match,action='route',outbound='echo',
                      override_address='127.0.0.1',override_port=server.server_address[1])]
 
     def worker(self,ip):
@@ -63,15 +72,29 @@ class Load:
             if (Path.home()/'pair-marker').exists(): break
             time.sleep(.1)
         assert (Path.home()/'pair-marker').exists()
+        if self.auxiliary:
+            from smart_load import dns
+            for ip in targets:
+                t=threading.Thread(target=dns,args=(self,ip),daemon=True)
+                self.threads.append(t)
+                t.start()
         for ip in targets*2:
             t=threading.Thread(target=self.worker,args=(ip,),daemon=True)
             self.threads.append(t)
             t.start()
 
     def phase(self,tag):
-        with self.lock: before=self.count.copy()
+        with self.lock:
+            before=self.count.copy()
+            prior=self.dns.copy()
         time.sleep(7)
-        with self.lock: delta=self.count-before
+        with self.lock:
+            delta=self.count-before
+            dns_delta=self.dns-prior
+        if self.auxiliary:
+            print('DNS',tag,dict(dns_delta))
+            assert all(dns_delta[tag,ip]>=5 for ip in targets)
+            assert all(key in (tag,b'failed') for key,ip in dns_delta)
         print('LOAD',tag,dict(delta))
         assert all(delta[tag,ip]>=10 for ip in targets)
         assert not any(k not in (tag,b'failed') for k,ip in delta)
@@ -79,9 +102,13 @@ class Load:
     def close(self):
         self.stopped.set()
         for t in self.threads: t.join(5)
-        for server in self.servers:
+        for server in self.servers+self.auxiliary:
             server.shutdown()
             server.server_close()
+        if self.auxiliary:
+            print('DNS totals',dict(self.dns),'STUN',dict(self.stun),'uploads',dict(self.uploads))
+            assert not any(key==b'corrupt' for key,ip in self.dns)
+            assert all(self.uploads[tag]==2 and self.stun[tag]>=20 for tag in (b'A',b'B'))
         print('LOAD totals',dict(self.count),'longest interval between replies',dict(self.gaps))
         assert not any(t.is_alive() for t in self.threads)
         assert not any(k==b'corrupt' for k,ip in self.count)

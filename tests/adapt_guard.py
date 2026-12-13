@@ -27,3 +27,8 @@ edit(path,"ip, = tun.parse_targets(server['address'])","ip = server['address']")
 edit(path,"tun.guard_rules('utun0',ips,ports)","assert ips=='127.0.0.1,127.0.0.1'")
 edit(path,'in tun.probes(ips)',"in ('192.0.2.42','2001:db8:1::42')")
 edit(path,'import engine, proxycheck, tun',"import engine, proxycheck, tun\ntun.MARKER=Path.home()/'pair-marker'")
+
+if os.getenv('SMART_LAB')=='true':
+    edit(resources/'profile_probe.py','https://speed.cloudflare.com/__down','https://127.0.0.1:24444/__down')
+    edit(resources/'profile_probe.py','https://speed.cloudflare.com/__up','https://127.0.0.1:24444/__up')
+    edit(resources/'link_quality.py',"'stun.cloudflare.com'", "'127.0.0.1'")

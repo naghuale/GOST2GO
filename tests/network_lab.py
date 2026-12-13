@@ -220,7 +220,7 @@ def experiment():
             os.fchmod(out.fileno(),0o644)
         marker=base/'pair-marker'
         samples=0
-        deadline=time.monotonic()+240
+        deadline=time.monotonic()+560
         while not (base/'finish').exists():
             assert time.monotonic()<deadline and sb.poll() is None
             assert not observe(), 'escape detected'

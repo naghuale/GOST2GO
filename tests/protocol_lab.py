@@ -95,6 +95,7 @@ def managed_pid():
     assert engine.identity(pid)==str(XR)
     return pid
 
+smart=os.getenv("SMART_LAB")=="true"
 fallback=os.getenv("FALLBACK")=="true"
 watcher=os.getenv("WATCHER")=="true"
 watch_binary=Path.cwd()/"build/Watch.app/Contents/MacOS/GOST2GO"
@@ -112,8 +113,9 @@ def watch(listener,old,primary=None,load=None):
         if load: load.phase(b'A')
         started=time.monotonic()
         if primary:
-            primary.kill()
-            primary.wait(timeout=4)
+            if not smart:
+                primary.kill()
+                primary.wait(timeout=4)
             marker=flag.with_name("backup-ready")
             for _ in range(850):
                 assert proc.poll() is None
@@ -154,6 +156,7 @@ def failover():
     with socket.socket() as listener, http.server.ThreadingHTTPServer((HOST,24443),Health) as web:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain('server.crt','server.key')
+        if smart: load.tls=ctx
         web.socket=ctx.wrap_socket(web.socket,server_side=True)
         threading.Thread(target=web.serve_forever,daemon=True).start()
         listener.bind((HOST,0))
@@ -182,16 +185,20 @@ def failover():
                 assert json.loads((engine.ROOT/'xray.json').read_text())==cfg
                 if load: load.phase(b'B')
                 backup=managed_pid()
-                proxies.append(subprocess.Popen(proxies[0].args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
+                if smart:
+                    assert all(p.poll() is None for p in proxies)
+                    load.slow = b'B'
+                else:
+                    proxies.append(subprocess.Popen(proxies[0].args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
                 started=time.monotonic()
-                assert watcher_app.wait(timeout=105)==0
+                assert watcher_app.wait(timeout=395 if smart else 105)==0
                 if load: load.phase(b'A')
                 assert managed_pid()!=backup
                 assert json.loads((engine.ROOT/'xray.json').read_text())==json.loads((profiles/(HOST+'.json')).read_text())
                 proxies[1].terminate()
                 proxies[1].wait(timeout=4)
                 connect(listener).close()
-                print('PASS primary restored after two probes',round(time.monotonic()-started,2),'seconds')
+                print('PASS Smart return with both proxies live' if smart else 'PASS primary restored after two probes',round(time.monotonic()-started,2),'seconds')
             finally:
                 if watcher_app.poll() is None: watcher_app.kill()
                 watcher_app.wait(timeout=4)

@@ -31,6 +31,7 @@ private struct LabScope: View {
         m.autoReconnect = true
         let fallback = environment["FALLBACK"] == "true"
         let integrated = environment["INTEGRATED"] == "true"
+        let smart = integrated && environment["SMART_LAB"] == "true"
         m.tun = integrated
         m.guardPending = integrated
         if fallback {
@@ -52,10 +53,11 @@ private struct LabScope: View {
             UserDefaults.standard.set(["lab":hosts],forKey:"ui.profileGroups.v1")
             let groups = ProfileGroups()
             groups.current = "lab"
-            groups.mode = .fallback
+            groups.mode = smart ? .smart : .fallback
             m.profiles = hosts
             m.activeHost = hosts[0]
-            m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0],guarded:integrated)
+            m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0],guarded:integrated,smart:smart)
+            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(20)) }
         }
         let meter = Telemetry()
         let view = ZStack {
@@ -65,7 +67,8 @@ private struct LabScope: View {
         let w = NSWindow(contentViewController:NSHostingController(rootView:view))
         w.setContentSize(NSSize(width:720,height:90))
         w.orderFrontRegardless()
-        let deadline = Date().addingTimeInterval(190)
+        let deadline = Date().addingTimeInterval(smart ? 460 : 190)
+        var measured = 0
         var ready = false
         var backupPID:Int?
         var prior:UInt64?
@@ -74,6 +77,11 @@ private struct LabScope: View {
         let start = ProcessInfo.processInfo.systemUptime
         while Date() < deadline {
             RunLoop.main.run(until:Date().addingTimeInterval(0.1))
+            if smart && m.smartRevision != measured {
+                measured = m.smartRevision
+                print("SMART sample",measured,Int(ProcessInfo.processInfo.systemUptime-start))
+                fflush(stdout)
+            }
             if integrated, let reading = meter.rates.last, reading.time != prior {
                 prior = reading.time
                 if sessions.last != reading.session {
@@ -95,12 +103,14 @@ private struct LabScope: View {
                 if integrated {
                     precondition(m.fallback?.guarded == true && m.tun && m.guardPending, "guarded plan lost")
                 }
+                if smart { precondition(measured == 2) }
                 backupPID = pid
                 try Data().write(to:URL(fileURLWithPath:tmp+"/backup-ready"),options:.withoutOverwriting)
             } else if ready && pid != old && (fallback ? backupPID != nil && pid != backupPID && m.activeHost == "127.0.0.1" : m.recovery.attempts > 0) {
                 if integrated {
                     guard traffic.count >= 3 else { continue }
                     precondition(sessions.count == 3 && m.tun && m.guardPending)
+                    if smart { precondition(measured == 4) }
                     print("PASS three RX/TX sessions and preserved chart history")
                 }
                 print("PASS ConnectionWatch new healthy PID, attempts",m.recovery.attempts)
