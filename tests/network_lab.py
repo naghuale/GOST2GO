@@ -1,0 +1,159 @@
+"""GitHub-hosted macOS only. Dedicated escape sensor, no default route changes."""
+import concurrent.futures, json, os, select, socket, struct, subprocess, sys, time
+from pathlib import Path
+from unittest.mock import patch
+if (len(sys.argv)!=4 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdigit()
+    or not sys.argv[1].endswith('/_temp/gost-lab') or not __debug__ or os.getuid()!=0):
+    sys.exit('Only for disposable network workflow')
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
+import tun
+base=Path(sys.argv[1])
+cores=base/'Library/Application Support/GOST2GO'
+tun.BASE=base
+tun.MARKER=base/'pending'
+tun.JOB='system/local.gost2go.lab'+sys.argv[3]
+ips=('192.0.2.42','2001:db8:1::42')
+local='127.0.0.1'
+query=bytes.fromhex('020301000001000000000000')+b'\x04test\x07invalid\0\0\x01\0\x01'
+children=[]
+def cmd(*args):
+    return subprocess.check_output(args,text=True,timeout=8).strip()
+
+def wait(test):
+    for _ in range(60):
+        if test(): return
+        time.sleep(.1)
+    raise RuntimeError('Expected network state missing: '+str([tun.route_to(i) for i in ips]))
+
+def routes(name):
+    return all(tun.route_to(i).get('interface')==name for i in ips)
+
+def sensor():
+    s=socket.socket(socket.AF_SYSTEM,socket.SOCK_DGRAM,socket.SYSPROTO_CONTROL)
+    s.connect('com.apple.net.utun_control')
+    name=s.getsockopt(socket.SYSPROTO_CONTROL,2,32).split(b'\0')[0].decode()
+    cmd('/sbin/ifconfig',name,'inet','192.0.2.1','192.0.2.2','up')
+    cmd('/sbin/ifconfig',name,'inet6','2001:db8:1::1','prefixlen','64','alias')
+    cmd('/sbin/route','-n','add','-net','192.0.2.0/24','-interface',name)
+    return s,name
+
+def observe():
+    seen=set()
+    end=time.monotonic()+.5
+    while select.select([sink],[],[],max(0,end-time.monotonic()))[0]:
+        p=sink.recv(65535)[4:]
+        if p[0]>>4==4:
+            dest=socket.inet_ntop(socket.AF_INET,p[16:20])
+            proto,off=p[9],(p[0]&15)*4
+        else:
+            dest=socket.inet_ntop(socket.AF_INET6,p[24:40])
+            proto,off=p[6],40
+        if dest in ips:
+            seen.add((dest,proto,int.from_bytes(p[off+2:off+4],'big')))
+    return seen
+
+def probe(stage,name,blocked):
+    assert routes(name)
+    for ip in ips:
+        for port in (53,443):
+            with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
+                               socket.SOCK_DGRAM if port==53 else socket.SOCK_STREAM) as s:
+                s.settimeout(.18)
+                try:
+                    if port==53: s.sendto(query,(ip,port))
+                    else: s.connect((ip,port))
+                except OSError as e:
+                    if not blocked and not isinstance(e,socket.timeout): raise
+    got=observe()
+    print(stage,'escape sensor',got)
+    assert got==(set() if blocked else {(ip,p,n) for ip in ips for p,n in [(17,53),(6,443)]})
+
+def start(binary,config):
+    path=base/(binary.name+'.json')
+    path.write_text(json.dumps(config))
+    proc=subprocess.Popen([binary,'run','-c',path],cwd=base,env={'HOME':str(base)})
+    children.append(proc)
+    time.sleep(.7)
+    assert proc.poll() is None
+    return proc
+
+def kill(p):
+    if p.poll() is None: p.kill()
+    p.wait(timeout=4)
+
+def exchange(n):
+    ip=ips[n%2]
+    data=query if n%4<2 else os.urandom(256)
+    with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
+                       socket.SOCK_DGRAM if n%4<2 else socket.SOCK_STREAM) as s:
+        s.settimeout(4)
+        s.connect((ip,53 if n%4<2 else 443))
+        s.sendall(data)
+        expected=data[:2]+b'\x81\x80'+data[4:] if n%4<2 else data
+        assert s.recv(1024)==expected
+
+def experiment():
+    import socketserver,threading
+    class TCP(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.sendall(self.request.recv(1024))
+    class UDP(socketserver.BaseRequestHandler):
+        def handle(self):
+            data,s=self.request
+            s.sendto(data[:2]+b'\x81\x80'+data[4:],self.client_address)
+    tcp=socketserver.ThreadingTCPServer((local,0),TCP)
+    udp=socketserver.UDPServer((local,tcp.server_address[1]),UDP)
+    for server in (tcp,udp):
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+    wait(lambda:routes(fallback))
+    probe('baseline',fallback,False)
+    before={i:tun.route_to(i) for i in ips}
+    config=tun.full_config('1.1.1.1')
+    inbound=config['inbounds'][0]
+    name=inbound['interface_name']
+    inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
+    folder=base/'session-test'
+    folder.mkdir()
+    (folder/'recovery.json').write_text(json.dumps(dict(name=name,before=before)))
+    # Restrict the application's egress block to two documentation addresses.
+    rule=tun.guard_rules(name,'1.1.1.1','443').splitlines()[1]
+    assert rule.endswith('to ! <g2g>')
+    scoped=rule.replace('to ! <g2g>','to { '+', '.join(ips)+' }')+'\n'
+    with patch.object(tun,'guard_rules',return_value=scoped):
+        tun.arm_guard(name,'1.1.1.1','443')
+    probe('armed',fallback,True)
+    xc=dict(log=dict(loglevel='warning'),inbounds=[dict(listen=local,port=19081,protocol='socks',
+        settings=dict(udp=True,ip=local))],outbounds=[dict(protocol='freedom',
+        settings=dict(redirect=local+':'+str(tcp.server_address[1])))])
+    x=start(cores/'xray/26.11.9/xray',xc)
+    sb=start(cores/'sing-box/1.14.9/sing-box',config)
+    wait(lambda:routes(name))
+    print('dual stack',name)
+    tun.inspect_guard()
+    for i in range(4): exchange(i)
+    t=time.monotonic()
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for j in range(4):
+            list(pool.map(exchange,range(200)))
+            print('exchanges',(j+1)*200,'RSS KiB',*[cmd('/bin/ps','-o','rss=','-p',str(p.pid)) for p in (x,sb)])
+    print('seconds',round(time.monotonic()-t,2))
+    assert not observe()
+    kill(x)
+    probe('Xray down',name,True)
+    kill(sb)
+    wait(lambda:routes(fallback))
+    probe('both down',fallback,True)
+    tun.stop(True)
+    probe('recovery',fallback,False)
+    print('PASS emergency recovery')
+
+initial=[tun.route_to(i) for i in ips]
+with sensor()[0] as sink:
+    fallback=sink.getsockopt(socket.SYSPROTO_CONTROL,2,32).split(b'\0')[0].decode()
+    try:
+        experiment()
+    finally:
+        for p in children: kill(p)
+        tun.release_guard()
+wait(lambda:[tun.route_to(i) for i in ips]==initial)
+print('PASS original routes')

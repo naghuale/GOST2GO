@@ -1,0 +1,25 @@
+name: Beta 1.1 isolated network
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  network:
+    if: github.repository == 'naghuale/GOST2GO' && github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pinned cores and disposable macOS
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          sw_vers
+          export HOME="$RUNNER_TEMP/gost-lab"
+          mkdir "$HOME"
+          /usr/bin/python3 -IB tools/ci_cores.py
+      - name: Test-only PF and dual-stack TUN
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo -n /usr/bin/python3 -IBu tests/network_lab.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
