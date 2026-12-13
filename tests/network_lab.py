@@ -7,6 +7,7 @@ if (len(sys.argv)!=4 or sys.argv[2]!='naghuale/GOST2GO' or not sys.argv[3].isdig
     sys.exit('Only for disposable network workflow')
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'Sources'))
 import tun
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 from lab_trace import Trace
 base=Path(sys.argv[1])
 cores=base/'Library/Application Support/GOST2GO'
@@ -105,11 +106,46 @@ def exchange(n):
             print("timeout",n,"port reused",reused,"at responder",n in received)
             raise
 
+def established(victim,route):
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        sockets=[]
+        for i in range(4):
+            ip=ips[i%2]
+            dns=i<2
+            s=stack.enter_context(socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,
+                                                socket.SOCK_DGRAM if dns else socket.SOCK_STREAM))
+            s.settimeout(3)
+            s.connect((ip,53 if dns else 443))
+            data=struct.pack('!H',500+i)+query[2:] if dns else b'live'
+            s.sendall(data)
+            assert s.recv(1024)==(data[:2]+bytes.fromhex('8180')+data[4:] if dns else data)
+            sockets.append(s)
+        assert not observe()
+        kill(victim)
+        for attempt in range(2):
+            if attempt: wait(lambda:routes(route))
+            for i,s in enumerate(sockets):
+                s.settimeout(.12)
+                try:
+                    s.sendall(struct.pack('!H',600+i)+query[2:] if i<2 else b'after')
+                    if s.recv(1024): raise AssertionError('unexpected delivery')
+                except OSError: pass
+            assert not observe(), 'existing connection escaped'
+        assert not received.intersection({600,601})
+        print('PASS established',Path(victim.args[0]).name,'TCP and UDP both families')
+
 def experiment():
     import socketserver,threading
     class TCP(socketserver.BaseRequestHandler):
         def handle(self):
-            self.request.sendall(self.request.recv(1024))
+            self.request.settimeout(12)
+            try:
+                while True:
+                    data=self.request.recv(1024)
+                    if not data: return
+                    self.request.sendall(data)
+            except OSError: return
     class UDP(socketserver.BaseRequestHandler):
         def handle(self):
             data,s=self.request
@@ -174,11 +210,11 @@ def experiment():
     for label,seen in zip('tun socks upstream received sent upstreamBack socksBack tunBack client'.split(),stages):
         print('TRACE',label,len(expected & seen),'missing',sorted(expected-seen)[:12])
     assert not observe()
-    kill(x)
+    established(x,name)
     probe('Xray down',name,True)
     x=start(cores/'xray/26.11.9/xray',xc)
     for i in range(4): exchange(i)
-    kill(sb)
+    established(sb,fallback)
     wait(lambda:routes(fallback))
     probe('sing-box down',fallback,True)
     kill(x)
