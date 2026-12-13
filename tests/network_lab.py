@@ -175,14 +175,8 @@ def experiment():
         tun.arm_guard(name,'1.1.1.1','443')
     probe('armed',fallback,True)
     xc=dict(log=dict(loglevel='warning'),inbounds=[dict(listen=local,port=19081,protocol='socks',
-        settings=dict(udp=True,ip=local))],outbounds=[dict(protocol='freedom',
+        settings=dict(udp=True,ip=local))],outbounds=[dict(protocol='freedom',sendThrough=local,
         settings=dict(redirect=local+':'+str(tcp.server_address[1])))])
-    password=os.urandom(24).hex()
-    xc['inbounds'].append(dict(protocol='shadowsocks',listen=local,port=19082,
-        settings=dict(method='aes-128-gcm',password=password,network='udp')))
-    config['outbounds'].append(dict(type='shadowsocks',tag='dns-link',server=local,server_port=19082,
-        method='aes-128-gcm',password=password))
-    config['route']['rules'].append(dict(network='udp',port=53,action='route',outbound='dns-link'))
     x=start(cores/'xray/26.11.9/xray',xc)
     sb=start(cores/'sing-box/1.14.9/sing-box',config)
     wait(lambda:routes(name))
