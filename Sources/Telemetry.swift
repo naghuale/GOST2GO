@@ -130,7 +130,7 @@ extension ControlModel {
             // sample while the old StatsService socket is closing.
             let transition = smart && (model.connection.phase == .reconnecting ||
                 (fast && (sample == nil || rates.current == nil)))
-            let cadence: Duration = transition ? .milliseconds(180) : fast ? .milliseconds(350) : .seconds(2)
+            let cadence: Duration = transition ? .milliseconds(180) : fast ? .milliseconds(350) : smart ? .milliseconds(800) : .seconds(2)
             let rest: Duration = transition ? .milliseconds(30) : fast ? .milliseconds(80) : .milliseconds(150)
             try? await clock.sleep(until:max(started.advanced(by:cadence),clock.now.advanced(by:rest)))
         }

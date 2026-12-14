@@ -75,6 +75,7 @@ private struct LabScope: View {
         var visited=[old]
         var prior:UInt64?
         var lastValid: (session:String, time:Double)?
+        var baselineTime = 0.0
         var gaps = [Double]()
         var sessions = [String]()
         var traffic = Set<String>()
@@ -94,13 +95,14 @@ private struct LabScope: View {
                 if sessions.last != reading.session {
                     precondition(meter.rates.current == nil)
                     if !sessions.isEmpty { precondition(!meter.rates.history.isEmpty) }
+                    baselineTime = Double(reading.time) / 1e9
                     sessions.append(reading.session)
                 }
                 let rate = meter.rates.current
                 if let rate, smart {
                     if let previous = lastValid, previous.session != reading.session {
                         gaps.append(rate.recorded - previous.time)
-                        print("SMART RX/TX interval",gaps.last!)
+                        print("SMART RX/TX interval",gaps.last!, "to baseline", baselineTime - previous.time, "to rate", rate.recorded - baselineTime)
                     }
                     lastValid = (reading.session, rate.recorded)
                 }
