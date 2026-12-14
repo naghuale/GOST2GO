@@ -24,6 +24,7 @@ struct ImportPreview: Decodable, Identifiable {
 }
 
 final class ControlModel: ObservableObject {
+    let multi = MultiSession()
     @Published var openDesktop=false
     @Published var preview: ImportPreview?
     private var reviewToken: UUID?

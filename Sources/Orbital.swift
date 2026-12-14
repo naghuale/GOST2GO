@@ -632,6 +632,7 @@ struct ProfilesView: View {
     private var importControls: some View {
         HStack {
             ProtocolGuide()
+            MultiProtocolButton(model:model, session:model.multi)
             SecureField("URI or Xray JSON", text: $model.link).nexusInput()
             Button("Paste from Clipboard") { model.pasteProfile(from: .general) }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
