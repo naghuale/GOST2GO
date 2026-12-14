@@ -94,7 +94,7 @@ def test(kind):
         inbound=dict(protocol='wireguard',listen=HOST,port=port,
                      settings=dict(secretKey=c,address=['10.10.0.1/32'],mtu=1280,noKernelTun=True,peers=[dict(publicKey=b,allowedIPs=['10.10.0.2/32'])]))
         cmd=[XR,'run','-config','stdin:']
-        output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410'))
+        output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410',firewall=[dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='19410'),dict(action='block')]))
     else:
         output=dict(type='direct')
         if kind=='vless':
@@ -105,7 +105,7 @@ def test(kind):
                          streamSettings=dict(network='tcp',security='reality',
                             realitySettings=dict(target=HOST+':19412',serverNames=['server.test'],
                                                  privateKey=priv,shortIds=['1234abcd'])))
-            output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410'))
+            output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410',firewall=[dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='19410'),dict(action='block')]))
             raw=f'vless://{uid}@{HOST}:{port}?security=reality&sni=server.test&pbk={pub}&sid=1234abcd'
         else:
             if kind=='tuic':
