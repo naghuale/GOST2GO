@@ -28,6 +28,9 @@ class Failure(Exception):
 
 def configuration(raw, port, password):
     source = json.loads(raw, object_pairs_hook=formats['unique_keys'])
+    if 'gostMulti' in source:
+        import multi
+        multi.require_bridge(source)
     # Discard all saved listeners, DNS, logs, API and routing. No direct outbound.
     if len(source['outbounds']) != 1:
         raise ValueError()

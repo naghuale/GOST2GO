@@ -69,7 +69,7 @@ def echo(listener):
             except (OSError,EOFError): pass
 
 def probe(target):
-    with socket.create_connection((HOST,multi.PORT),timeout=10) as c:
+    with socket.create_connection((HOST,19081),timeout=10) as c:
         c.sendall(bytes([5,1,0]))
         assert read(c,2)==bytes([5,0])
         c.sendall(bytes([5,1,0,1])+socket.inet_aton(target)+struct.pack('!H',19410))
@@ -112,7 +112,11 @@ def test(kind):
                 inbound['users'][0]['uuid']=uid
                 password=uid+':'+password
             raw=f'{kind}://{password}@{HOST}:{port}?sni=server.test'
-    cfg=multi.config(raw)
+    name=multi.save_profile(raw)
+    path=engine.ROOT/'profiles'/(name+'.json')
+    assert path.stat().st_mode & 0o077==0
+    profile=json.loads(path.read_bytes())
+    cfg=multi.bridge(profile)
     if kind in ('tuic','hysteria2'):
         cfg['outbounds'][0]['tls']['certificate_path']='ca.crt'
     server=dict(inbounds=[inbound],outbounds=[output])
@@ -125,7 +129,9 @@ def test(kind):
                       str(Path(multi.__file__).parent),SB],cfg,True) as client:
             try:
                 assert select.select([client.stdout],[],[],8)[0] and client.stdout.readline()==b'ready\n'
-                probe('192.0.2.42' if kind=='wireguard' else HOST)
+                multi.require_bridge(profile)
+                with process([XR,'run','-config','stdin:'],profile):
+                    probe('192.0.2.42' if kind=='wireguard' else HOST)
             finally:
                 client.stdin.close()
                 client.wait(timeout=6)
@@ -135,6 +141,9 @@ def test(kind):
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
+    for exe in (XR,SB):
+        engine.save(exe.parent/'hash.json',{exe.name:hashlib.sha256(exe.read_bytes()).hexdigest()})
+        engine.save(exe.parent.parent/'state.json',dict(pin=exe.parent.name))
     with socket.socket() as listener, process(['/opt/homebrew/opt/openssl@3/bin/openssl',
                 's_server','-accept',HOST+':19412','-tls1_3','-groups','X25519',
                 '-alpn','h2,http/1.1','-cert','server.crt','-key','server.key','-www','-quiet']):

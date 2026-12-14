@@ -171,6 +171,11 @@ def bind_local_socks(outbound):
         outbound.setdefault('sendThrough','127.0.0.1')
 
 def finish_session(cfg,v):
+    if 'gostMulti' in cfg:
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        import multi
+        try: multi.require_bridge(cfg)
+        except Exception: raise ValueError('Start the saved bridge in Profiles → Multi') from None
     log=ROOT/'access.log'
     policy=ROOT/'session-policy.json'
     # Label the default route in the runtime copy only.

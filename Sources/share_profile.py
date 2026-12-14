@@ -86,6 +86,7 @@ def legacy_uri(ob,proto,row,user):
 
 def package(raw):
     obj = json.loads(raw, object_pairs_hook=formats['unique_keys'])
+    if 'gostMulti' in obj: raise ValueError('Bridge credentials are local only')
     if len(obj['outbounds']) != 1:
         raise ValueError()
     # Do not export local listeners, routing, logs, or other application state.

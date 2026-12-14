@@ -93,8 +93,86 @@ def config(raw):
         cfg['outbounds']=[outbound(raw)]
     return cfg
 
+def destination(cfg):
+    node=(cfg.get('endpoints') or cfg.get('outbounds'))[0]
+    peer=node.get('peers',[{}])[0]
+    return dict(kind=node['type'],host=node.get('server') or peer['address'],
+                port=node.get('server_port') or peer['port'])
+
+def saved(raw):
+    import secrets
+    meta=destination(config(raw))
+    with socket.socket() as reserve:
+        reserve.bind(('127.0.0.1',0))
+        port=reserve.getsockname()[1]
+    account={'user':'g2g-multi','pass':secrets.token_hex(24)}
+    server=dict(address='127.0.0.1',port=port,users=[account])
+    return dict(gostMulti=dict(raw=raw,**meta),
+                inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',settings=dict(udp=True))],
+                outbounds=[dict(protocol='socks',settings=dict(servers=[server]))])
+
+def bridge(profile):
+    meta=profile['gostMulti']
+    cfg=config(meta['raw'])
+    require(dict(raw=meta['raw'],**destination(cfg))==meta)
+    ob,=profile['outbounds']
+    server,=ob['settings']['servers']
+    account,=server['users']
+    require(ob['protocol']=='socks' and server['address']=='127.0.0.1'
+            and 1024<=server['port']<=65535 and account['user']=='g2g-multi'
+            and re.fullmatch('[0-9a-f]{48}',account['pass']))
+    cfg['inbounds']=[dict(type='socks',listen='127.0.0.1',listen_port=server['port'],
+                          users=[dict(username=account['user'],password=account['pass'])])]
+    return cfg
+
+def authenticate(sock,inbound):
+    def exact(n):
+        buf=b''
+        while len(buf)<n:
+            part=sock.recv(n-len(buf))
+            require(part)
+            buf+=part
+        return buf
+    users=inbound.get('users')
+    method=2 if users else 0
+    sock.sendall(bytes([5,1,method]))
+    require(exact(2)==bytes([5,method]))
+    if users:
+        u=users[0]['username'].encode()
+        pwd=users[0]['password'].encode()
+        sock.sendall(bytes([1,len(u)])+u+bytes([len(pwd)])+pwd)
+        require(exact(2)==bytes([1,0]))
+
+def require_bridge(profile):
+    if 'gostMulti' not in profile:
+        return
+    from telemetry import owner
+    inbound=bridge(profile)['inbounds'][0]
+    port=inbound['listen_port']
+    pin=json.loads((engine.ROOT/'sing-box/state.json').read_bytes())['pin']
+    exe=engine.verified('sing-box',pin)
+    with socket.create_connection(('127.0.0.1',port),timeout=1) as sock:
+        owner('127.0.0.1:'+str(port),exe)
+        authenticate(sock,inbound)
+
+def save_profile(raw):
+    import fcntl, profile_store
+    root=engine.ROOT
+    obj=saved(raw)
+    with (root/'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        for k,data in [('sing-box',bridge(obj)),('xray',obj)]:
+            pin=json.loads((root/k/'state.json').read_bytes())['pin']
+            exe=engine.verified(k,pin)
+            args=['check','-c','stdin'] if k=='sing-box' else ['run','-test','-format','json','-config','stdin:']
+            subprocess.run([exe,*args],input=json.dumps(data).encode(),capture_output=True,timeout=10,check=True)
+        return profile_store.duplicate(profile_store.directory(root/'profiles'),'127.0.0.1',
+                                       json.dumps(obj).encode()).split()[-1]
+
 def serve(exe,cfg):
     from telemetry import owner
+    inbound=cfg['inbounds'][0]
+    port=inbound['listen_port']
     data=json.dumps(cfg).encode()
     subprocess.run([exe,'check','-c','stdin'],input=data,check=True,timeout=6,
                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -106,10 +184,9 @@ def serve(exe,cfg):
             deadline=time.monotonic()+5
             while child.poll() is None and time.monotonic()<deadline:
                 try:
-                    with socket.create_connection(('127.0.0.1',PORT),timeout=.5) as s:
-                        require(owner('127.0.0.1:'+str(PORT),exe)==child.pid)
-                        s.sendall(bytes([5,1,0]))
-                        require(s.recv(2)==bytes([5,0]))
+                    with socket.create_connection(('127.0.0.1',port),timeout=.5) as s:
+                        require(owner('127.0.0.1:'+str(port),exe)==child.pid)
+                        authenticate(s,inbound)
                     break
                 except OSError:
                     time.sleep(.05)
@@ -130,14 +207,18 @@ if __name__=='__main__':
     try:
         require(os.getuid()!=0)
         raw=json.loads(sys.stdin.buffer.readline(400000))
-        cfg=config(raw)
-        node=(cfg.get('endpoints') or cfg.get('outbounds'))[0]
-        if sys.argv[1]=='preview':
-            peer=node.get('peers',[{}])[0]
-            print(json.dumps(dict(kind=node['type'],host=node.get('server') or peer['address'],
-                                  port=node.get('server_port') or peer['port'])))
+        if sys.argv[1]=='save':
+            print(save_profile(raw))
+        elif sys.argv[1]=='saved':
+            import profile_store
+            name=profile_store.valid(raw)
+            profile_store.unprotected(engine.ROOT,name)
+            _,obj=profile_store.read(engine.ROOT/'profiles'/(name+'.json'),name)
+            serve(engine.verified(engine.SB,sys.argv[2]),bridge(obj))
+        elif sys.argv[1]=='preview':
+            print(json.dumps(destination(config(raw))))
         elif sys.argv[1]=='run':
-            serve(engine.verified(engine.SB,sys.argv[2]),cfg)
+            serve(engine.verified(engine.SB,sys.argv[2]),config(raw))
         else:
             raise ValueError()
     except Exception:

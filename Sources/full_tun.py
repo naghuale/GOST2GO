@@ -5,6 +5,15 @@ if __name__ == '__main__':
     sys.path.insert(0,str(Path(__file__).resolve().parent))
 import engine, proxycheck, tun
 
+def remote(cfg):
+    if 'gostMulti' in cfg:
+        import multi
+        multi.bridge(cfg)
+        meta=cfg['gostMulti']
+        return dict(address=meta['host'],port=meta['port'])
+    import profile_store
+    return profile_store.server(cfg)
+
 def endpoint(cfg):
     inbound, = cfg['inbounds']
     if (inbound.get('listen'),inbound.get('port'),inbound.get('protocol'),inbound['settings'].get('udp')) != ('127.0.0.1',19081,'socks',True):
@@ -12,8 +21,10 @@ def endpoint(cfg):
     ob, = cfg['outbounds']
     if ob.get('protocol') not in ('vless','vmess','trojan','shadowsocks','socks') or any(k in cfg for k in ('routing','dns','reverse','observatory')):
         raise ValueError()
-    settings=ob['settings']
-    server, = settings.get('vnext') or settings['servers']
+    if 'gostMulti' in cfg:
+        import multi
+        multi.require_bridge(cfg)
+    server=remote(cfg)
     ip, = tun.parse_targets(server['address'])
     if ip != str(tun.ipaddress.ip_address(server['address'])):
         raise ValueError()
@@ -23,7 +34,7 @@ def pair(current,backup):
     import profile_store
     configs=[current,backup]
     ips=','.join(endpoint(cfg) for cfg in configs)
-    ports=','.join(str(profile_store.server(cfg)['port']) for cfg in configs)
+    ports=','.join(str(remote(cfg)['port']) for cfg in configs)
     tun.guard_rules('utun0',ips,ports)
     return ips,ports
 
@@ -42,8 +53,7 @@ def check(pin,raw,guarded,bridge=None,backup=None):
     pid=proxycheck.managed_pid('xray',19081)
     session=json.loads((engine.ROOT/'session.json').read_bytes())
     target=endpoint(session)
-    settings=session['outbounds'][0]['settings']
-    port=int((settings.get('vnext') or settings['servers'])[0]['port'])
+    port=int(remote(session)['port'])
     if backup:
         import profile_store
         if not guarded: raise ValueError()

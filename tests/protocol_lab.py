@@ -166,6 +166,11 @@ def failover():
         else:
             load=Load()
     proxies=[]
+    bridges=[]
+    if smart:
+        import multi
+        engine.save(SB.parent/'hash.json',{'sing-box':hashlib.sha256(SB.read_bytes()).hexdigest()})
+        engine.save(SB.parent.parent/'state.json',dict(pin=SB.parent.name))
     with socket.socket() as listener, http.server.ThreadingHTTPServer((HOST,24443),Health) as web:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain('server.crt','server.key')
@@ -180,6 +185,27 @@ def failover():
                 with socket.socket() as reserve:
                     reserve.bind((HOST,0))
                     server,outbound=fixture('socks',reserve.getsockname()[1])
+                if smart:
+                    kind='hysteria2' if name==HOST else 'tuic'
+                    token=secrets.token_hex(18)
+                    user=dict(password=token)
+                    if kind=='tuic':
+                        user['uuid']=str(uuid.uuid4())
+                        token=user['uuid']+':'+token
+                    server.update(type=kind,users=[user],tls=dict(enabled=True,certificate_path='server.crt',
+                                  key_path='server.key',alpn=['h3']))
+                    raw=f"{kind}://{token}@{HOST}:{server['listen_port']}?sni=server.test"
+                    stored=multi.saved(raw)
+                    local=multi.bridge(stored)
+                    local['outbounds'][0]['tls']['certificate_path']='ca.crt'
+                    proc=subprocess.Popen([SB,'run','-c','stdin'],stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                    bridges.append(proc)
+                    proc.stdin.write(json.dumps(local).encode())
+                    proc.stdin.close()
+                    time.sleep(.6)
+                    multi.require_bridge(stored)
+                    print('PASS authenticated Smart bridge',kind,flush=True)
                 echo=dict(type='direct',tag='echo')
                 if smart: echo['inet4_bind_address']=HOST
                 engine.save(Path(name+'.json'),dict(inbounds=[server],outbounds=[echo],
@@ -187,6 +213,7 @@ def failover():
                         action='route',outbound='echo'),dict(action='reject')])))
                 cfg=dict(inbounds=[dict(listen=HOST,port=19081,protocol='socks',settings=dict(udp=True))],
                          outbounds=[outbound])
+                if smart: cfg=stored
                 engine.save(profiles/(name+'.json'),cfg)
                 if name==HOST: engine.save(engine.ROOT/'xray.json',cfg)
                 proxies.append(subprocess.Popen([SB,'run','-c',name+'.json'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL))
@@ -242,7 +269,7 @@ def failover():
                 watcher_app.wait(timeout=4)
         finally:
             if load: load.close()
-            for proxy in proxies:
+            for proxy in proxies+bridges:
                 proxy.terminate()
                 proxy.wait(timeout=4)
             engine.stop('xray')
