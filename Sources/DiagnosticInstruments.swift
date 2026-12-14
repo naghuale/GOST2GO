@@ -97,31 +97,64 @@ struct ProcessBreakdown: View {
     @ObservedObject var history: ServiceHistory
     let controls: ControlModel
     @Environment(\.locale) private var interfaceLocale
+    private var ru: Bool { interfaceLocale.language.languageCode?.identifier == "ru" }
+    private var metric: Int { history.metric }
+    private func value(_ v: Double?) -> String {
+        v.map { String(format: "%.2f", $0) } ?? "—"
+    }
     var body: some View {
-        let _ = interfaceLocale
         VStack(alignment: .leading, spacing: 12) {
-            PerformanceBoard(history: history)
             HStack {
-                Label("Process history", systemImage:"chart.xyaxis.line").font(.headline)
+                Label(ru ? "История процессов" : "Process history", systemImage:"chart.xyaxis.line").font(.headline)
                 Spacer()
-                Text("2 s / UP TO 60 s").font(NexusTheme.metric).foregroundStyle(NexusTheme.accent)
+                ForEach(0..<3, id: \.self) { i in
+                    let active = metric == i
+                    Button { history.metric = i } label: {
+                        Text(["CPU %", "RSS MiB", ru ? "Мощность · мВт" : "Power · mW"][i])
+                            .font(NexusTheme.metric).padding(.horizontal, 10).padding(.vertical, 6)
+                            .foregroundStyle(active ? NexusTheme.canvas : NexusTheme.accent)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(NexusTheme.accent.opacity(active ? 1 : 0.08)))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+                }
             }
-            Grid(alignment:.leading, horizontalSpacing: 30, verticalSpacing: 9) {
+            Grid(alignment:.leading, horizontalSpacing: 18, verticalSpacing: 9) {
                 GridRow {
-                    Text("Process"); Text("Samples"); Text("Mean CPU"); Text("Peak CPU"); Text("RSS")
+                    Text(ru ? "Процесс" : "Process"); Text(ru ? "Замеры" : "Samples")
+                    Text(ru ? "Среднее" : "Mean"); Text(ru ? "Пик" : "Peak")
+                    Text(ru ? "Сейчас" : "Now"); Text(ru ? "Простой" : "Idle"); Text("Δ")
                 }.foregroundStyle(NexusTheme.muted)
                 ForEach(0..<3, id: \.self) { i in
                     let series = history.traces[i]
-                    let values = series.points
+                    let values = series.metrics[metric]
+                    let base = series.reference?[metric]
                     GridRow {
                         Text(["Xray","sing-box","GOST2GO"][i]).foregroundStyle(NexusTheme.accent)
                         Text(String(values.count))
-                        Text(values.isEmpty ? "—" : String(format:"%.2f%%",values.reduce(0,+)/Double(values.count)))
-                        Text(values.max().map { String(format:"%.2f%%",$0) } ?? "—")
-                        Text(series.last.map { String(format:"%.1f MiB",Double($0.rss)/1048576) } ?? "—")
+                        Text(values.isEmpty ? "—" : value(values.reduce(0,+)/Double(values.count)))
+                        Text(value(values.max()))
+                        Text(value(values.last))
+                        Text(value(base))
+                        if let base, let now = values.last {
+                            Text(String(format:"%+.2f", now-base)).foregroundStyle(NexusTheme.accent)
+                        } else { Text("—") }
                     }
                 }
             }.font(NexusTheme.metric)
+            HStack {
+                Button(ru ? "Запомнить простой" : "Capture idle") {
+                    var traces = history.traces
+                    for i in traces.indices { traces[i].capture() }
+                    history.traces = traces
+                }.disabled(!history.traces.contains { $0.metrics[metric].count >= 5 })
+                Button(ru ? "Сбросить" : "Reset") {
+                    for i in history.traces.indices { history.traces[i].reference = nil }
+                }.disabled(!history.traces.contains { $0.reference != nil })
+                Spacer()
+                Text(ru ? "Шаг 2 с · до 60 с" : "2 s / UP TO 60 s").font(NexusTheme.metric).foregroundStyle(NexusTheme.accent)
+            }
+            Text(ru ? "Δ — разница со средним за 5 замеров в простое. Мощность оценена по энергии процесса в macOS. Прочерк означает отсутствие данных." : "Δ compares with the mean of five idle samples. Power is estimated from macOS process energy. A dash means no data.")
+                .font(.caption).foregroundStyle(NexusTheme.muted).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
                 CyberBadge(controls.busy ? "Controller busy" : "Controller idle", controls.busy ? .pending : .inactive)
@@ -129,6 +162,7 @@ struct ProcessBreakdown: View {
             }
             Text("100% CPU = one core. Each graph scales independently. TUN runs separately from the user sing-box process.").font(.caption).foregroundStyle(.secondary)
         }.padding().frame(maxWidth:.infinity,alignment:.leading).nexusPanel()
+        .onDisappear { history.metric = 0 }
     }
 }
 
@@ -168,69 +202,5 @@ struct HostDiagnostics: View {
             }.font(NexusTheme.metric)
             Text("CPU across all cores · 0–100%. Load 1m is the system load average, not a percentage.").font(.caption).foregroundStyle(.secondary)
         }.padding().nexusPanel()
-    }
-}
-
-private struct PerformanceBoard: View {
-    @ObservedObject var history: ServiceHistory
-    @Environment(\.locale) private var locale
-    private var ru: Bool { locale.language.languageCode?.identifier == "ru" }
-    private let colors: [Color] = [NexusTheme.accent, .mint, .orange]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(ru ? "Производительность" : "Performance", systemImage: "gauge.with.dots.needle.67percent")
-                    .font(.headline).foregroundStyle(NexusTheme.accent)
-                Spacer()
-                Button(ru ? "Запомнить простой" : "Capture idle") {
-                    var traces = history.traces
-                    for i in traces.indices { traces[i].capture() }
-                    history.traces = traces
-                }.disabled(!history.traces.contains { $0.points.count >= 5 })
-                Button(ru ? "Сбросить" : "Reset") {
-                    for i in history.traces.indices { history.traces[i].reference = nil }
-                }.disabled(!history.traces.contains { $0.reference?.first.flatMap { $0 } != nil })
-            }
-            HStack(spacing: 10) {
-                ForEach(0..<3, id: \.self) { i in
-                    column(i, history.traces[i])
-                }
-            }
-            Text(ru ? "Сохраните простой до запуска нагрузки. Δ — разница со средним за 5 замеров. Мощность оценена по энергии процесса в macOS. Прочерк означает отсутствие данных." : "Capture idle before applying load. Δ compares with the mean of five samples. Power is estimated from macOS process energy. A dash means no data.")
-                .font(.caption).foregroundStyle(NexusTheme.muted).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func column(_ i: Int, _ series: ServiceTrend) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(["Xray","sing-box","GOST2GO"][i]).bold()
-                Spacer()
-                Text(series.last.map { "PID \($0.pid)" } ?? "—").font(.caption.monospaced())
-            }
-            ForEach(0..<3, id: \.self) { k in
-                let samples = series.metrics[k]
-                let base = series.reference?[k]
-                Divider()
-                HStack {
-                    Label(["CPU", "RSS", ru ? "Оценка" : "Estimate"][k],
-                          systemImage: ["cpu","memorychip","bolt.fill"][k])
-                        .foregroundStyle(colors[k])
-                    Spacer()
-                    Text(samples.last.map { String(format:"%.1f", $0) + ["%", " MiB", ru ? " мВт" : " mW"][k] } ?? "—")
-                        .bold()
-                }.font(NexusTheme.metric)
-                MetricWave(points: samples, tint: colors[k]).frame(height: 32)
-                HStack {
-                    Text(ru ? "Простой" : "Idle")
-                    Text(base.map { String(format:"%.1f", $0) } ?? "—")
-                    Spacer()
-                    if let base, let now = samples.last {
-                        Text(String(format:"Δ %+.1f", now - base))
-                    }
-                }.font(.caption.monospacedDigit()).foregroundStyle(NexusTheme.muted)
-            }
-        }.padding(12).frame(maxWidth:.infinity).nexusPanel()
     }
 }

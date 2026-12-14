@@ -3,6 +3,7 @@ import Combine
 
 final class ServiceHistory: ObservableObject {
     var corePIDs: [Int32] { traces.prefix(2).map { $0.last?.pid ?? 0 } }
+    @Published var metric = 0
     @Published var traces = Array(repeating: ServiceTrend(), count: 3)
     @Published var host = [Double]()
     @Published var load = "—"
@@ -71,6 +72,8 @@ struct ServiceMonitor: View {
 
     private func card(_ index: Int, _ name: String, _ symbol: String, _ engine: EngineState?) -> some View {
         let trace = history.traces[index]
+        let metric = history.metric
+        let values = trace.metrics[metric]
         let sample = trace.last
         let live = sample != nil
         let color = live ? (index == 1 ? Color(red:0.15,green:0.9,blue:0.67) : cyan) : NexusTheme.muted
@@ -89,9 +92,17 @@ struct ServiceMonitor: View {
             HStack {
                 Text(uiText("CPU ") + (trace.points.last.map { String(format: "%.1f%%", $0) } ?? "—"))
                 Spacer()
-                Text(sample.map { String(format: "%.1f MiB", Double($0.rss)/1048576) } ?? "RSS —")
+                if metric == 2 {
+                    Text(values.last.map { String(format:"≈ %.1f mW", $0) } ?? "mW —")
+                } else {
+                    Text(sample.map { String(format: "%.1f MiB", Double($0.rss)/1048576) } ?? "RSS —")
+                }
             }.font(NexusTheme.metric)
-            MetricWave(points:trace.points,tint:color).frame(height:40)
+            MetricWave(points:values,tint:color).frame(height:40)
+                .overlay(alignment:.topLeading) {
+                    Text(["CPU", "RSS", "≈ mW"][metric]).font(.caption2.monospaced())
+                        .padding(2).background(NexusTheme.canvas.opacity(0.85)).foregroundStyle(color)
+                }
             HStack {
                 Text(sample.map { "PID \($0.pid) · \($0.threads) \(uiText("threads"))" } ?? "PID —")
                 Spacer(minLength: 2)
@@ -102,6 +113,6 @@ struct ServiceMonitor: View {
             }.font(.caption.monospaced()).foregroundStyle(.secondary)
         }.lineLimit(1).minimumScaleFactor(0.86).fixedSize(horizontal:false,vertical:true).padding(12).frame(maxWidth: .infinity)
             .background(RadialGradient(colors:[color.opacity(live ? 0.17 : 0),.clear],center:.topLeading,startRadius:5,endRadius:175)).nexusPanel().overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(0.45)))
-            .help("CPU · 100% per core. Resident memory · MiB. CPU history · last 30 intervals, independent scale. Uptime · hours, minutes, seconds.")
+            .help("CPU · 100% per core. Resident memory · MiB. History · last 30 intervals, independent scale. Uptime · hours, minutes, seconds.")
     }
 }
