@@ -35,7 +35,7 @@ class StreamLoad(Load):
     def __init__(self,python):
         super().__init__()
         self.python=python
-        self.client=None
+        self.client=self.endpoints=None
         self.path=''
 
     def rules(self,port):
@@ -50,7 +50,13 @@ class StreamLoad(Load):
         event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
         n=500 if event['inputs'].get('fallback')=='true' else 216
         print('STREAM cohort',n,flush=True)
-        self.client=subprocess.Popen([self.python,'-IBu',Path(__file__).with_name('stream_soak.py'),str(n)])
+        cmd=[self.python,'-IBu',Path(__file__).with_name('stream_soak.py'),str(n)]
+        self.endpoints=subprocess.Popen(cmd+['server'])
+        deadline=time.monotonic()+8
+        while not Path('endpoints-ready').exists():
+            assert self.endpoints.poll() is None and time.monotonic()<deadline
+            time.sleep(.05)
+        self.client=subprocess.Popen(cmd+['client'])
 
     def phase(self,tag):
         self.path+=tag.decode()
@@ -62,6 +68,9 @@ class StreamLoad(Load):
         verify(tag)
 
     def failure(self,gate,primary,watcher):
+        from engine import ROOT
+        stats=json.loads((ROOT/'handoff-stats.json').read_bytes())
+        print('STREAM relay worst scheduler delay ms',round(stats['maxLate']*1000,2),flush=True)
         start=time.monotonic()
         primary.kill()
         assert primary.wait(timeout=4)==-9
@@ -83,13 +92,16 @@ class StreamLoad(Load):
     def finish(self):
         Path('streams-stop').touch()
         assert self.client.wait(timeout=16)==0
+        Path("endpoints-stop").touch()
+        assert self.endpoints.wait(timeout=5)==0
         assert self.path=='ABABABB'
         assert all(self.uploads[tag]==4 and self.stun[tag]>=40 for tag in (b'A',b'B'))
 
     def close(self):
-        if self.client and self.client.poll() is None:
-            self.client.terminate()
-            self.client.wait(timeout=5)
+        for proc in (self.client,self.endpoints):
+            if proc and proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=5)
         for server in self.servers+self.auxiliary:
             server.shutdown()
             server.server_close()

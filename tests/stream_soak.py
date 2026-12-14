@@ -158,6 +158,28 @@ async def worker(i,tls):
         attempts+=1
         await asyncio.sleep(min(2,.15*2**min(4,attempts-1))+i%36*.022)
 
+async def endpoints():
+    servers=[]
+    for kind in range(3):
+        ctx=None
+        if kind:
+            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain('server.crt','server.key')
+            if kind==2:
+                ctx.set_alpn_protocols(['h2'])
+        for j,tag in enumerate((b'A',b'B')):
+            port=29500+kind*2+j
+            if kind==1:
+                server=await websockets.serve(lambda ws,t=tag:ws_echo(ws,t),HOST,port,ssl=ctx,ping_interval=None)
+            else:
+                async def handle(r,w,t=tag,h=kind==2): await respond(r,w,t,h)
+                server=await asyncio.start_server(handle,HOST,port,ssl=ctx,backlog=256)
+            servers.append(server)
+    Path('endpoints-ready').touch()
+    while not Path('endpoints-stop').exists():
+        await asyncio.sleep(.2)
+    for server in servers: server.close()
+
 async def main():
     global phase_name, second, stopping
     second=asyncio.Event()
@@ -167,25 +189,11 @@ async def main():
     assert Path.home()==Path(os.environ['RUNNER_TEMP'])/'gost-lab'
     soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
     if soft<2048: resource.setrlimit(resource.RLIMIT_NOFILE,(2048,hard))
-    tls=[None]
-    servers=[]
-    for kind in range(3):
-        ctx=None
-        if kind:
-            ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ctx.load_cert_chain('server.crt','server.key')
-            tls.append(ssl.create_default_context(cafile='ca.crt'))
-            if kind==2:
-                ctx.set_alpn_protocols(['h2'])
-                tls[2].set_alpn_protocols(['h2'])
-        for j,tag in enumerate((b'A',b'B')):
-            port=29500+kind*2+j
-            if kind==1:
-                server=await websockets.serve(lambda ws,t=tag:ws_echo(ws,t),HOST,port,ssl=ctx,ping_interval=None)
-            else:
-                async def handle(r,w,t=tag,h=kind==2): await respond(r,w,t,h)
-                server=await asyncio.start_server(handle,HOST,port,ssl=ctx,backlog=256)
-            servers.append(server)
+    if sys.argv[2]=='server':
+        await endpoints()
+        return
+    tls=[None,ssl.create_default_context(cafile='ca.crt'),ssl.create_default_context(cafile='ca.crt')]
+    tls[2].set_alpn_protocols(['h2'])
     tasks=[asyncio.create_task(worker(i,tls)) for i in range(N)]
     path=''
     checkpoint=None
@@ -224,7 +232,7 @@ async def main():
     assert len(live)==N
     stopping.set()
     await asyncio.gather(*tasks)
-    for server in servers: server.close()
+
     for group in KINDS:
         print('STREAM report',group,dict(stats[group]),'longest',round(longest[group],2),
               'max echo interval',round(gaps[group],3),flush=True)

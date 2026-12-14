@@ -97,6 +97,7 @@ class Handoff:
         self.bytes=dict(rx=0,tx=0)
         self.closed=deque(maxlen=12)
         self.burst=0.0
+        self.max_late=0.0
         self.monitor=asyncio.create_task(self.watch())
 
     def remote_close(self):
@@ -121,14 +122,16 @@ class Handoff:
                 continue
             delay=.05
             try:
-                engine.save(STATS,dict(self.bytes,pid=os.getpid(),stamp=time.time(),burst=self.burst))
+                engine.save(STATS,dict(self.bytes,pid=os.getpid(),stamp=time.time(),burst=self.burst,maxLate=self.max_late))
             except OSError:
                 pass
             for key,exit in list(self.exits.items()):
                 if not exit.users and time.monotonic()-exit.idle>30:
                     del self.exits[key]
                     await stop(exit.proc)
+            due=time.monotonic()+.2
             await asyncio.sleep(.2)
+            self.max_late=max(self.max_late,time.monotonic()-due)
 
     async def dial(self,ends):
         async with self.lock:
