@@ -21,9 +21,6 @@ def endpoint(cfg):
     ob, = cfg['outbounds']
     if ob.get('protocol') not in ('vless','vmess','trojan','shadowsocks','socks') or any(k in cfg for k in ('routing','dns','reverse','observatory')):
         raise ValueError()
-    if 'gostMulti' in cfg:
-        import multi
-        multi.require_bridge(cfg)
     server=remote(cfg)
     ip, = tun.parse_targets(server['address'])
     if ip != str(tun.ipaddress.ip_address(server['address'])):
@@ -52,6 +49,8 @@ def verify_pair(raw):
 def check(pin,raw,guarded,bridge=None,backup=None):
     pid=proxycheck.managed_pid('xray',19081)
     session=json.loads((engine.ROOT/'session.json').read_bytes())
+    import multi
+    multi.require_bridge(session)
     target=endpoint(session)
     port=int(remote(session)['port'])
     if backup:
@@ -59,6 +58,7 @@ def check(pin,raw,guarded,bridge=None,backup=None):
         if not guarded: raise ValueError()
         profile_store.unprotected(engine.ROOT,backup)
         _,candidate=profile_store.read(engine.ROOT/'profiles'/(profile_store.valid(backup)+'.json'),backup)
+        multi.require_bridge(candidate)
         target,port=pair(session,candidate)
     if pin not in tun.TRUST:
         raise ValueError()

@@ -23,7 +23,7 @@ def certs():
         '-keyout','ca.key','-out','ca.crt','-subj','/CN=Disposable Lab CA')
     run('req','-new','-newkey','rsa:2048','-nodes','-keyout','server.key',
         '-out','request','-subj','/CN=server.test')
-    Path('ext').write_text('subjectAltName=DNS:server.test,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n')
+    Path('ext').write_text('subjectAltName=DNS:server.test,IP:127.0.0.1,IP:192.0.2.42\nextendedKeyUsage=serverAuth\n')
     run('x509','-req','-in','request','-CA','ca.crt','-CAkey','ca.key','-set_serial','2',
         '-days','1','-extfile','ext','-out','server.crt')
 
@@ -80,6 +80,29 @@ def probe(target):
         c.sendall(data)
         assert read(c,len(data))==data
 
+import http.server, profile_probe
+class Speed(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_GET(self):
+        body=bytes(profile_probe.SIZE)
+        self.send_response(200)
+        self.send_header('Content-Length',str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_POST(self):
+        assert int(self.headers['Content-Length'])==profile_probe.UPLOAD_SIZE
+        assert len(self.rfile.read(profile_probe.UPLOAD_SIZE))==profile_probe.UPLOAD_SIZE
+        self.send_response(204)
+        self.end_headers()
+
+def speed(kind,path):
+    target='192.0.2.42' if kind=='wireguard' else HOST
+    profile_probe.SPEED_URL=f'https://{target}:19413/down'
+    profile_probe.UPLOAD_URL=f'https://{target}:19413/up'
+    result=profile_probe.measure(path.read_bytes(),XR,lambda:False,speed=True)
+    assert result['mbps']>0 and result['upload']>0 and result['ms']>=0
+    print('PASS Speed Test 4+1 MiB',kind)
+
 def test(kind):
     uid=str(uuid.uuid4())
     password=secrets.token_hex(18)
@@ -94,7 +117,7 @@ def test(kind):
         inbound=dict(protocol='wireguard',listen=HOST,port=port,
                      settings=dict(secretKey=c,address=['10.10.0.1/32'],mtu=1280,noKernelTun=True,peers=[dict(publicKey=b,allowedIPs=['10.10.0.2/32'])]))
         cmd=[XR,'run','-config','stdin:']
-        output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410',finalRules=[dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='19410'),dict(action='block')]))
+        output=dict(protocol='freedom',settings=dict(redirect=HOST+':0',finalRules=[dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='19410,19413'),dict(action='block')]))
     else:
         output=dict(type='direct')
         if kind=='vless':
@@ -105,7 +128,7 @@ def test(kind):
                          streamSettings=dict(network='tcp',security='reality',
                             realitySettings=dict(target=HOST+':19412',serverNames=['server.test'],
                                                  privateKey=priv,shortIds=['1234abcd'])))
-            output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410',finalRules=[dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='19410'),dict(action='block')]))
+            output=dict(protocol='freedom',settings=dict(redirect=HOST+':0',finalRules=[dict(action='allow',network='tcp',ip=['127.0.0.1/32'],port='19410,19413'),dict(action='block')]))
             raw=f'vless://{uid}@{HOST}:{port}?security=reality&sni=server.test&pbk={pub}&sid=1234abcd'
         else:
             if kind=='tuic':
@@ -132,6 +155,7 @@ def test(kind):
                 multi.require_bridge(profile)
                 with process([XR,'run','-config','stdin:'],profile):
                     probe('192.0.2.42' if kind=='wireguard' else HOST)
+                speed(kind,path)
             finally:
                 client.stdin.close()
                 client.wait(timeout=6)
@@ -141,6 +165,22 @@ def test(kind):
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
+    # No public STUN traffic. The guarded Smart lab exercises local UDP separately.
+    profile_probe.link_quality.inbound=lambda cfg: None
+    profile_probe.link_quality.probe=lambda *args: {}
+    original=profile_probe.child
+    def private_child(args,**kw):
+        if args[0]=='/usr/bin/curl':
+            assert args[-1].startswith(('https://127.0.0.1:19413/','https://192.0.2.42:19413/'))
+            assert '--proxy' in args and args[args.index('--proxy')+1].startswith('socks5h://127.0.0.1:')
+            args[2:2]=['--cacert',str(Path('ca.crt').resolve())]
+        return original(args,**kw)
+    profile_probe.child=private_child
+    web=http.server.ThreadingHTTPServer((HOST,19413),Speed)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain('server.crt','server.key')
+    web.socket=ctx.wrap_socket(web.socket,server_side=True)
+    threading.Thread(target=web.serve_forever,daemon=True).start()
     for exe in (XR,SB):
         engine.save(exe.parent/'hash.json',{exe.name:hashlib.sha256(exe.read_bytes()).hexdigest()})
         engine.save(exe.parent.parent/'state.json',dict(pin=exe.parent.name))
