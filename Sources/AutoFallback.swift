@@ -75,7 +75,7 @@ struct FallbackPlan: Equatable {
             model.nextSmart = ContinuousClock.now.advanced(by:.seconds(300))
             let pair = [model.activeHost,other]
             let keys = pair.map { SpeedHistory.key(home:model.home,name:$0,protected:false) }
-            var scores = [Double]()
+            var summaries = [SpeedSummary]()
             for index in pair.indices {
                 model.smartProgress = "Smart · \(index+1)/2"
                 let result = await ProfileChecks.check(home:model.home,name:pair[index],protected:false,
@@ -88,15 +88,14 @@ struct FallbackPlan: Equatable {
                 var history = SpeedHistory()
                 history.record(result.sample,for:keys[index])
                 model.smartRevision += 1
-                if result.sample.valid, let score = SpeedSummary(history[keys[index]]).score { scores.append(score) }
+                summaries.append(SpeedSummary(result.sample.valid ? history[keys[index]] : []))
             }
             model.smartProgress = ""
-            guard scores.count == 2 else {
-                graph.track("Smart","HTTPS",.connect,failed:true)
-                continue
-            }
-            graph.track("Smart",String(format:"%.1f / %.1f",scores[0],scores[1]),.connect)
-            if SpeedSummary.shouldSwitch(current:scores[0], alternative:scores[1]) {
+            let decision=model.smartPolicy.evaluate(pair,keys:keys,summaries:summaries)
+            model.smartDecision=decision
+            let values=summaries.map { item in item.score.map { String(format:"%.1f",$0) } ?? "—" }
+            graph.track("Smart",values.joined(separator:" / "),.connect,failed:decision.state == .insufficient)
+            if decision.state == .switchNow {
                 model.command("xray","guard-switch",other,planID:id)
                 return
             }
@@ -133,6 +132,10 @@ struct FallbackPlan: Equatable {
                 }
                 if check.passed {
                     graph.track("Auto Fallback",name == primary ? "Returning to primary" : "Switching to backup",.connect)
+                    if smart {
+                        model.smartPolicy.resetEvidence()
+                        model.smartDecision=SmartDecision(hosts:[model.activeHost,name],summaries:[],state:.failure,factor:nil)
+                    }
                     model.command("xray",guarded ? "guard-switch" : "switch-profile",name,planID:id)
                     return
                 }

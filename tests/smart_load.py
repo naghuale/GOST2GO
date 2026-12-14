@@ -27,6 +27,9 @@ class Datagram(socketserver.BaseRequestHandler):
         data,sock=self.request
         if data[4:8]==bytes.fromhex('2112a442') and len(data)==20:
             self.server.load.stun[self.server.tag]+=1
+            # Drop every fourth quality probe on the impaired path only.
+            if self.server.tag==self.server.load.slow and self.server.load.stun[self.server.tag]%4==0:
+                return
             reply=bytes([1,1])+data[2:]
         elif data.startswith(b'G2UDP202'):
             reply=data[:10]+self.server.tag+data[11:]

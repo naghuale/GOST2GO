@@ -58,7 +58,7 @@ private struct LabScope: View {
             m.profiles = hosts
             m.activeHost = hosts[0]
             m.fallback = FallbackPlan(group:"lab",hosts:hosts,primary:hosts[0],guarded:integrated,smart:smart)
-            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(150)) }
+            if smart { m.nextSmart = ContinuousClock.now.advanced(by:.seconds(75)) }
         }
         let meter = Telemetry()
         let view = ZStack {
@@ -83,6 +83,9 @@ private struct LabScope: View {
             RunLoop.main.run(until:Date().addingTimeInterval(0.1))
             if smart && m.smartRevision != measured {
                 measured = m.smartRevision
+                if let decision=m.smartDecision, measured%2==0 {
+                    print("SMART policy",String(describing:decision.state),String(describing:decision.factor))
+                }
                 print("SMART sample",measured,Int(ProcessInfo.processInfo.systemUptime-start))
                 fflush(stdout)
             }
@@ -114,7 +117,7 @@ private struct LabScope: View {
                 if !visited.contains(pid) {
                     let step=visited.count
                     precondition(m.fallback?.guarded==true && m.tun && m.guardPending)
-                    precondition(measured==2*min(step,4) && m.activeHost==(step%2==1 ? "127.0.0.1~2" : "127.0.0.1"))
+                    precondition(measured==4*min(step,4) && m.activeHost==(step%2==1 ? "127.0.0.1~2" : "127.0.0.1"))
                     visited.append(pid)
                     let marker=step==1 ? "backup-ready" : "step-\(step)"
                     try Data().write(to:URL(fileURLWithPath:tmp+"/"+marker),options:.withoutOverwriting)

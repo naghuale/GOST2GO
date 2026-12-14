@@ -22,6 +22,8 @@ final class ControlModel {
     let engines = ["xray":(active:true,entry:Optional<String>.none)]
     var busy = false, tun = true, guardPending = true
     var nextSmart = ContinuousClock.now
+    var smartPolicy=SmartPolicy()
+    var smartDecision:SmartDecision?
     var smartProgress = ""
     var smartRevision = 0
     var commands = [String]()
@@ -49,7 +51,33 @@ enum ProfileChecks {
         let plan = FallbackPlan(group:"fixture",hosts:model.profiles,primary:"one",smart:true)
         model.fallback = plan
         precondition(plan.guarded)
-        for host in model.profiles {
+        let t=ContinuousClock.now
+        var policy=SmartPolicy()
+        let strong=SpeedSample(date:Date(),mbps:80,ms:20,failure:nil,jitter:1,udpSent:12,udpReceived:12)
+        var lossy=strong
+        lossy.udpReceived=9
+        let good=SpeedSummary([strong])
+        let bad=SpeedSummary([lossy])
+        let unstable=SpeedSummary([strong,SpeedSample(date:Date(),mbps:2,ms:800,failure:nil)])
+        precondition(good.advantage(over:bad) == .loss)
+        precondition(good.advantage(over:unstable) == .stability)
+        func decide(_ seconds:Int,_ alt:SpeedSummary,_ keys:[String]=["A","B"]) -> SmartDecision.State {
+            policy.evaluate(model.profiles,keys:keys,summaries:[bad,alt],now:t.advanced(by:.seconds(seconds))).state
+        }
+        precondition(decide(0,good) == .confirming)
+        precondition(decide(300,bad) == .hold)
+        precondition(decide(600,good) == .confirming)
+        precondition(decide(900,good,["A","C"]) == .confirming)
+        precondition(decide(1200,good,["A","C"]) == .switchNow)
+        policy.changed(at:t.advanced(by:.seconds(1200)))
+        precondition(decide(1500,good) == .cooldown)
+        precondition(decide(1799,good) == .cooldown)
+        precondition(decide(1800,good) == .switchNow)
+        precondition(decide(2100,good) == .confirming)
+        precondition(decide(2700,good) == .confirming)
+        precondition(decide(3000,SpeedSummary([])) == .insufficient)
+        precondition(decide(3300,good) == .confirming)
+        for host in ["one","one","two","two"] {
             model.activeHost = host
             model.nextSmart = .now
             let task = Task { await plan.compare(model,RecoveryNetwork(),GraphState()) }
@@ -57,14 +85,14 @@ enum ProfileChecks {
             task.cancel()
             await task.value
         }
-        precondition(model.commands == ["two","one"] && model.smartRevision == 4)
+        precondition(model.commands == ["two","one"] && model.smartRevision == 8)
         model.guardPending = false
         model.nextSmart = .now
         let blocked = Task { await plan.compare(model,RecoveryNetwork(),GraphState()) }
         try? await Task.sleep(for:.milliseconds(100))
         blocked.cancel()
         await blocked.value
-        precondition(model.smartRevision == 4 && model.commands.count == 2)
+        precondition(model.smartRevision == 8 && model.commands.count == 2)
         print("PASS guarded Smart A → B → A, no probes without guard, simulated control layer")
     }
 }

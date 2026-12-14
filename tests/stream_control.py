@@ -95,7 +95,7 @@ class StreamLoad(Load):
         Path("endpoints-stop").touch()
         assert self.endpoints.wait(timeout=5)==0
         assert self.path=='ABABABB'
-        assert all(self.uploads[tag]==4 and self.stun[tag]>=40 for tag in (b'A',b'B'))
+        assert all(self.uploads[tag]==8 and self.stun[tag]>=80 for tag in (b'A',b'B'))
 
     def close(self):
         for proc in (self.client,self.endpoints):

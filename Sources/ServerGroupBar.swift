@@ -94,6 +94,12 @@ struct ServerGroupBar: View {
         .onChange(of:model.busy,initial:true) { _, busy in
             if !busy { control.customRouting = customRouting }
         }
+        .onChange(of:control.monitoring) { _, value in
+            if !value && model.fallback == nil {
+                model.smartDecision=nil
+                model.smartPolicy.resetEvidence()
+            }
+        }
         .onChange(of:names) { _,_ in control.monitoring = false; checks.reset() }
         .onChange(of:groups.mode) { _,_ in checks.reset() }
         .onChange(of:live) { _,value in if !value { control.monitoring = false } }
@@ -135,6 +141,24 @@ struct ServerGroupBar: View {
         let wasLive = live
         checks.runGroup(hosts,mode:groups.mode,home:model.home,incumbent:control.monitoring ? model.activeHost : nil) { best in
             guard generation == model.connection.generation, names == hosts, live == wasLive, !blocked, !customRouting else { return }
+            if control.monitoring && groups.mode == .smart {
+                let current=model.activeHost
+                func key(_ host:String) -> String {
+                    SpeedHistory.key(home:model.home,name:host,protected:false)
+                }
+                let alternative = hosts.filter { $0 != current && checks.results[$0]?.sample.valid == true }
+                    .max { (SpeedSummary(checks.history[key($0)]).score ?? 0) < (SpeedSummary(checks.history[key($1)]).score ?? 0) }
+                if let alternative, hosts.contains(current), checks.results[current]?.sample.valid == true {
+                    let pair=[current,alternative]
+                    let keys=pair.map(key)
+                    let decision=model.smartPolicy.evaluate(pair,keys:keys,summaries:keys.map { SpeedSummary(checks.history[$0]) })
+                    model.smartDecision=decision
+                    guard decision.state == .switchNow else { model.status="Current profile retained"; return }
+                } else {
+                    model.smartPolicy.resetEvidence()
+                    model.smartDecision=nil
+                }
+            }
             guard let best else { model.status = "No server responded. Profile unchanged."; return }
             guard best != model.activeHost else { model.status = "Current profile retained"; return }
             model.command("xray",wasLive ? "switch-profile" : "choose",best)

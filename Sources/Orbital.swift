@@ -115,6 +115,84 @@ private struct SmartOrbitBridge: View {
     }
 }
 
+private struct SmartOrbitDecision: View {
+    let decision: SmartDecision
+    let active: String
+    let ru: Bool
+
+    private var title: String {
+        switch decision.state {
+        case .failure: return ru ? "Сбой HTTPS × 2" : "HTTPS failed twice"
+        case .insufficient: return ru ? "Мало данных" : "Missing data"
+        case .hold:
+            return decision.factor == nil ? (ru ? "Малая разница" : "Small difference") :
+                (ru ? "Текущий лучше" : "Current leads")
+        case .cooldown: return ru ? "Пауза 10 мин" : "10 min hold"
+        case .confirming: return ru ? "Проверка 1/2" : "Confirming 1/2"
+        case .switchNow: return ru ? "Выбор 2/2" : "Preferred 2/2"
+        }
+    }
+
+    private var color: Color {
+        switch decision.state {
+        case .failure, .insufficient, .cooldown: return .orange
+        case .confirming: return .cyan
+        default: return .mint
+        }
+    }
+
+    private func node(_ index:Int) -> some View {
+        let host = decision.hosts[index]
+        let current = host == active
+        let stats = decision.summaries.indices.contains(index) ? decision.summaries[index] : nil
+        let score = stats?.score
+        let tint: Color = current ? .mint : .cyan
+        let sample = stats?.latest
+        let delay = sample?.ms.map { String($0) } ?? "—"
+        let loss = sample?.loss.map { String(format:"%.1f%%",$0) } ?? "—"
+        let stable = stats.flatMap { $0.successes > 1 ? String(format:"%.0f%%",$0.stability*100) : nil } ?? "—"
+        let detail = host+" · TTFB "+delay+" ms · "+(ru ? "Потери UDP " : "UDP loss ")+loss
+        return HStack(spacing:9) {
+            ZStack {
+                Circle().stroke(tint.opacity(0.16),lineWidth:3)
+                Circle().trim(from:0,to:CGFloat((score ?? 0)/100))
+                    .stroke(tint,style:StrokeStyle(lineWidth:3,lineCap:.round))
+                    .rotationEffect(.degrees(-90)).shadow(color:tint.opacity(0.6),radius:3)
+                Text(score.map { String(format:"%.0f",$0) } ?? "—").font(.caption.monospaced().bold())
+            }.frame(width:36,height:36).foregroundStyle(tint)
+            VStack(alignment:.leading,spacing:4) {
+                HStack(spacing:4) {
+                    if current { Image(systemName:"bolt.fill").foregroundStyle(tint) }
+                    Text(host).lineLimit(1).truncationMode(.middle).font(.caption.bold())
+                }
+                HStack(spacing:6) {
+                    Label(delay+" ms",systemImage:"timer")
+                    Label(loss,systemImage:"arrow.down.circle")
+                    Label(stable,systemImage:"waveform.path.ecg")
+                }.font(.caption2.monospacedDigit()).foregroundStyle(tint).fixedSize()
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+        .help(detail+" · "+(ru ? "Стабильность " : "Stability ")+stable)
+    }
+
+    var body: some View {
+        let caption = decision.factor?.label(ru) ?? (ru ? "Оценка Smart" : "Smart score")
+        return HStack(spacing:12) {
+            node(0)
+            VStack(spacing:4) {
+                Label(title,systemImage:decision.state == .cooldown ? "clock" : "point.3.connected.trianglepath.dotted")
+                    .font(.caption.bold()).foregroundStyle(color)
+                Text(caption).font(.caption2).foregroundStyle(.secondary)
+            }.fixedSize()
+            node(1)
+        }
+        .padding(.horizontal,14).padding(.vertical,9)
+        .background(LinearGradient(colors:[.cyan.opacity(0.04),color.opacity(0.11),.cyan.opacity(0.04)],
+                                   startPoint:.leading,endPoint:.trailing),in:RoundedRectangle(cornerRadius:12))
+        .overlay(RoundedRectangle(cornerRadius:12).stroke(color.opacity(0.32)))
+    }
+}
+
 struct ProfilesView: View {
 
     @Environment(\.diagnose) private var diagnose
@@ -163,6 +241,11 @@ struct ProfilesView: View {
             }
             if !groups.current.isEmpty {
                 ServerGroupBar(model:model,groups:groups,checks:checks).id(groups.current)
+            }
+            if let decision=model.smartDecision, decision.hosts.allSatisfy(visible.contains),
+               model.fallback == nil || (model.tun && model.guardPending) {
+                SmartOrbitDecision(decision:decision,active:model.activeHost,
+                    ru:interfaceLocale.language.languageCode?.identifier == "ru")
             }
             if visible.isEmpty && !groups.current.isEmpty {
                 ContentUnavailableView("Empty group", systemImage: "folder", description: Text("Choose All profiles to add members."))

@@ -18,8 +18,11 @@ for script in $app/Contents/Resources/{profile_probe,telemetry}.py; do
 done
 if [[ "${INTEGRATED:-}" == true ]]; then /usr/bin/python3 -IB tests/adapt_guard.py; fi
 if [[ "${SMART_LAB:-}" == true ]]; then
-    # Compress only the lab comparison interval, keep the production scoring.
-    sed -i '' 's/seconds(300)/seconds(150)/' build/watch/AutoFallback.swift
+    xcrun swiftc -parse-as-library Sources/{AutoFallback,SpeedHistory}.swift tests/SmartGuard.swift -o build/policy
+    build/policy
+    # Compress comparison and cooldown clocks only in the disposable Watch copy.
+    sed -i '' 's/seconds(600)/seconds(120)/' build/watch/SpeedHistory.swift
+    sed -i '' 's/seconds(300)/seconds(75)/' build/watch/AutoFallback.swift
     /usr/bin/python3 -m venv "$RUNNER_TEMP/quic-env"
     "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aioquic==1.2.0 h2==4.1.0 websockets==12.0
 fi

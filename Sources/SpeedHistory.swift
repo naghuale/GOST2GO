@@ -32,26 +32,99 @@ struct SpeedSummary {
         current < alternative * 0.9
     }
 
+    enum Factor: Int, CaseIterable {
+        case latency, loss, stability, jitter, speed, availability
+        func label(_ ru:Bool) -> String {
+            (ru ? ["Первый байт","Потери UDP","Стабильность","Джиттер","Скорость","Доступность"] :
+                ["First byte","UDP loss","Stability","Jitter","Throughput","Availability"])[rawValue]
+        }
+    }
+    private var points = [Double]()
+    let latest: SpeedSample?
+    var stability: Double { points.isEmpty ? 0 : points[2]/20 }
+
+    func advantage(over other:SpeedSummary) -> Factor? {
+        guard score != nil, other.score != nil else { return nil }
+        return Factor.allCases.max { a,b in
+            points[a.rawValue]-other.points[a.rawValue] < points[b.rawValue]-other.points[b.rawValue]
+        }
+    }
+
     init(_ samples: [SpeedSample], now: Date = Date()) {
         let recent = samples.filter { (0...604800).contains(now.timeIntervalSince($0.date)) }.prefix(10)
         attempts = recent.count
-        let rates = recent.filter(\.valid).compactMap(\.mbps)
-        successes = rates.count
+        let valid = recent.filter(\.valid)
+        successes = valid.count
         availability = Double(successes) / Double(max(1, attempts))
-        guard let last = recent.first, last.valid, let rate = last.mbps, let ms = last.ms else {
+        latest = recent.first
+        guard let last = latest, last.valid, let rate = last.mbps, let ms = last.ms else {
             score = nil
             return
         }
-        let mean = rates.reduce(0,+) / Double(rates.count)
-        let deviation = sqrt(rates.reduce(0) { $0 + pow($1 - mean, 2) } / Double(rates.count))
-        let consistency = mean / (mean + deviation)
+        func consistency(_ values:[Double]) -> Double {
+            let mean = values.reduce(0,+) / Double(values.count)
+            let deviation = sqrt(values.reduce(0) { $0 + pow($1 - mean, 2) } / Double(values.count))
+            return mean / (mean + deviation)
+        }
+        let stable = 0.6 * consistency(valid.compactMap(\.mbps)) +
+                     0.4 * consistency(valid.compactMap(\.ms).map { Double($0)+10 })
         let download = rate / (rate + 25)
         let upstream = last.upload.map { $0 / ($0 + 10) } ?? (last.uploadFailed == true ? 0 : download)
-        let latency = 400 / (400 + Double(ms))
-        let variation = last.jitter.map { 30 / (30 + $0) } ?? 1
-        let delivery = 1 - (last.loss ?? 0) / 100
-        let throughput = 0.35 * download + 0.15 * upstream
-        score = 100 * availability * delivery * (throughput + 0.3 * latency + 0.2 * consistency * variation)
+        let jitter = last.jitter.map { 30 / (30 + $0) } ?? 0.6
+        // No STUN replies can indicate unsupported UDP. Do not claim zero loss.
+        let delivery = last.loss.map { 10 / (10 + $0) } ?? 0.6
+        let base = [25 * 250 / (250 + Double(ms)), 20 * delivery, 20 * stable,
+                    10 * jitter, 17 * download + 8 * upstream]
+        let total = base.reduce(0,+)
+        points = base + [total * (availability-1)]
+        score = total * availability
+    }
+}
+
+struct SmartDecision {
+    enum State { case insufficient, hold, confirming, cooldown, switchNow, failure }
+    let hosts:[String]
+    let summaries:[SpeedSummary]
+    let state:State
+    let factor:SpeedSummary.Factor?
+}
+
+struct SmartPolicy {
+    private var pending:[String] = []
+    private var confirmedAt:ContinuousClock.Instant?
+    private var until:ContinuousClock.Instant?
+
+    mutating func resetEvidence() {
+        pending=[]
+        confirmedAt=nil
+    }
+
+    mutating func changed(at now:ContinuousClock.Instant = .now) {
+        resetEvidence()
+        until=now.advanced(by:.seconds(600))
+    }
+
+    mutating func evaluate(_ pair:[String], keys:[String], summaries:[SpeedSummary],
+                           now:ContinuousClock.Instant = .now) -> SmartDecision {
+        func result(_ state:SmartDecision.State, _ reason:SpeedSummary.Factor? = nil) -> SmartDecision {
+            SmartDecision(hosts:pair,summaries:summaries,state:state,factor:reason)
+        }
+        guard summaries.count==2, let current=summaries[0].score, let next=summaries[1].score else {
+            resetEvidence()
+            return result(.insufficient)
+        }
+        guard SpeedSummary.shouldSwitch(current:current,alternative:next), next-current >= 5 else {
+            resetEvidence()
+            return result(.hold, current > next ? summaries[0].advantage(over:summaries[1]) : nil)
+        }
+        let reason=summaries[1].advantage(over:summaries[0])
+        let same = pending==keys && confirmedAt.map { $0.duration(to:now) <= .seconds(450) } == true
+        pending=keys
+        confirmedAt=now
+        if let until, now < until { return result(.cooldown,reason) }
+        guard same else { return result(.confirming,reason) }
+        resetEvidence()
+        return result(.switchNow,reason)
     }
 }
 

@@ -123,6 +123,8 @@ final class ControlModel: ObservableObject {
     @Published var fallback: FallbackPlan? {
         didSet {
             if oldValue?.id != fallback?.id {
+                smartPolicy=SmartPolicy()
+                smartDecision=nil
                 nextSmart = .now
                 smartProgress = ""
             }
@@ -149,7 +151,15 @@ final class ControlModel: ObservableObject {
     @Published var archives = [String:String]()
     @Published var profiles=[String]()
     @Published var protectedProfiles = Set<String>()
-    @Published var activeHost=""
+    @Published var activeHost="" {
+        didSet {
+            if oldValue != activeHost && (fallback?.smart == true || smartDecision != nil) {
+                smartPolicy.changed()
+            }
+        }
+    }
+    var smartPolicy=SmartPolicy()
+    @Published var smartDecision:SmartDecision?
     @Published var link = ""
     @Published var free=[String]()
     @Published var existing=[String]()
