@@ -92,7 +92,7 @@ def test(kind):
         c,d=keys('wireguard')
         raw=f'[Interface]\nPrivateKey={a}\nAddress=10.10.0.2/32\n[Peer]\nPublicKey={d}\nEndpoint={HOST}:{port}\nAllowedIPs=0.0.0.0/0'
         inbound=dict(protocol='wireguard',listen=HOST,port=port,
-                     settings=dict(secretKey=c,noKernelTun=True,peers=[dict(publicKey=b,allowedIPs=['10.10.0.2/32'])]))
+                     settings=dict(secretKey=c,address=['10.10.0.1/32'],mtu=1280,noKernelTun=True,peers=[dict(publicKey=b,allowedIPs=['10.10.0.2/32'])]))
         cmd=[XR,'run','-config','stdin:']
         output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410'))
     else:
@@ -115,13 +115,17 @@ def test(kind):
     cfg=multi.config(raw)
     if kind in ('tuic','hysteria2'):
         cfg['outbounds'][0]['tls']['certificate_path']='ca.crt'
-    with process(cmd,dict(inbounds=[inbound],outbounds=[output])):
+    server=dict(inbounds=[inbound],outbounds=[output])
+    if cmd[0]==XR:
+        server['log']=dict(loglevel='debug',error='fixture.log')
+        cfg['log']=dict(level='debug',output='client.log')
+    with process(cmd,server):
         with process([sys.executable,'-IB','-c',
                       'import sys,json;sys.path.insert(0,sys.argv[1]);import multi;multi.serve(sys.argv[2],json.loads(sys.stdin.readline()))',
                       str(Path(multi.__file__).parent),SB],cfg,True) as client:
             try:
                 assert select.select([client.stdout],[],[],8)[0] and client.stdout.readline()==b'ready\n'
-                probe('10.10.0.1' if kind=='wireguard' else HOST)
+                probe('192.0.2.42' if kind=='wireguard' else HOST)
             finally:
                 client.stdin.close()
                 client.wait(timeout=6)
@@ -131,22 +135,9 @@ def test(kind):
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
-    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain('server.crt','server.key')
-    ctx.set_alpn_protocols(['h2','http/1.1'])
-    def handshake(server):
-        while True:
-            try: c,_=server.accept()
-            except OSError: return
-            try:
-                with ctx.wrap_socket(c,server_side=True) as tls:
-                    tls.settimeout(3)
-                    tls.recv(1024)
-            except OSError: pass
-    with socket.socket() as listener, socket.socket() as server:
-        server.bind((HOST,19412))
-        server.listen()
-        threading.Thread(target=handshake,args=(server,),daemon=True).start()
+    with socket.socket() as listener, process(['/opt/homebrew/opt/openssl@3/bin/openssl',
+                's_server','-accept',HOST+':19412','-tls1_3','-groups','X25519',
+                '-alpn','h2,http/1.1','-cert','server.crt','-key','server.key','-www','-quiet']):
         listener.bind((HOST,19410))
         listener.listen()
         threading.Thread(target=echo,args=(listener,),daemon=True).start()
@@ -156,5 +147,12 @@ with tempfile.TemporaryDirectory() as tmp:
             except Exception as e:
                 import traceback
                 print('FAIL',kind,type(e).__name__,[f.lineno for f in traceback.extract_tb(e.__traceback__)])
+                for filename in ['fixture.log','client.log']:
+                    if Path(filename).exists():
+                        log=Path(filename).read_text().lower()
+                        print('FAIL indicators',filename,[x for x in ('timeout','handshake','invalid','received','established','accepted','refused','reset','rejected','certificate','no route','unreachable','verify','tls','broken pipe','response','unsupported','eof','failed','dial','connected','wireguard','outbound','inbound') if x in log])
                 failures.append(kind)
+            finally:
+                for filename in ['fixture.log','client.log']:
+                    Path(filename).unlink(missing_ok=True)
         if failures: sys.exit(1)
