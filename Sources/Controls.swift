@@ -25,6 +25,11 @@ struct ImportPreview: Decodable, Identifiable {
 
 final class ControlModel: ObservableObject {
     let multi = MultiSession()
+    @Published var bridges = [String:MultiSession]()
+    func displayName(_ name:String) -> String {
+        guard let node = bridges[name]?.node else { return name }
+        return (node.title ?? "Multi") + " · " + node.host + " #" + (name.split(separator:"~").last.map(String.init) ?? "")
+    }
     @Published var openDesktop=false
     @Published var preview: ImportPreview?
     private var reviewToken: UUID?
@@ -368,6 +373,12 @@ final class ControlModel: ObservableObject {
             let files=(try? FileManager.default.contentsOfDirectory(atPath:home.appendingPathComponent("profiles").path)) ?? []
             let protected = Set(files.filter { $0.hasSuffix(".vault") }.map { String($0.dropLast(6)) })
             let names = protected.union(files.filter { $0.hasSuffix(".json") }.map { String($0.dropLast(5)) }).sorted()
+            let saved = names.compactMap { name -> (String,MultiSession.Node)? in
+                guard name.hasPrefix("127.0.0.1~"), !protected.contains(name),
+                      let info = ProfileDetails.load(home:home,host:name),
+                      let kind = MultiSession.Node.labels.first(where: { $0.value == info.kind })?.key else { return nil }
+                return (name,MultiSession.Node(kind:kind,host:info.host,port:info.port))
+            }
             let folder = home.appendingPathComponent("profile-archive")
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
             var versions = [String:String]()
@@ -414,6 +425,14 @@ final class ControlModel: ObservableObject {
                 }
                 self.connection.finish(active:snapshot["xray"]?.active, failed:commandFailed, refresh:key.isEmpty)
                 self.free=Array(unused.prefix(12));self.existing=interfaces; self.protectedProfiles=protected; self.profiles=names; self.archives=archived; self.activeHost=host;self.engines=snapshot; self.status=message; self.tun=loaded || pending
+                let previous = self.bridges
+                var next = [String:MultiSession]()
+                for (id,node) in saved {
+                    if let prior = previous[id], prior.node == node { next[id] = prior }
+                    else { next[id] = MultiSession(id:id,node:node) }
+                }
+                for (id,prior) in previous where next[id] !== prior { prior.stop() }
+                self.bridges = next
                 self.guardPending=pending
                 if let planID, self.fallback?.id == planID, commandFailed || host != version {
                     self.fallback = nil

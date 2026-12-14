@@ -41,7 +41,7 @@ struct ServerGroupBar: View {
             }.popover(isPresented:$control.priority) { priorities }
             Spacer(minLength:2)
             if let host = checks.winner {
-                Label(host,systemImage:"crown.fill").foregroundStyle(NexusTheme.signal)
+                Label(model.displayName(host),systemImage:"crown.fill").foregroundStyle(NexusTheme.signal)
                     .lineLimit(1).truncationMode(.middle).help(host)
             }
             if control.monitoring {
@@ -114,14 +114,14 @@ struct ServerGroupBar: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             Menu("Add to group") {
                 ForEach(model.profiles.filter { !groups.includes($0) && !model.protectedProfiles.contains($0) },id:\.self) { host in
-                    Button(host) { groups.toggle(host,in:groups.current) }
+                    Button(model.displayName(host)) { groups.toggle(host,in:groups.current) }
                 }
             }.disabled(checks.running || control.monitoring || model.fallback != nil)
             ScrollView {
                 ForEach(Array(names.enumerated()),id:\.element) { index,host in
                     HStack {
                         Text(String(format:"%02d",index+1)).monospacedDigit().foregroundStyle(NexusTheme.accent)
-                        Text(host).lineLimit(1).truncationMode(.middle)
+                        Text(model.displayName(host)).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         ForEach([-1,1],id:\.self) { step in
                             Button { groups.move(host,by:step,among:names) } label: {

@@ -2,6 +2,17 @@ import SwiftUI
 import Foundation
 import CryptoKit
 
+    struct MultiNode: Decodable, Equatable {
+        static let labels = ["tuic":"TUIC","vless":"REALITY","wireguard":"WireGuard","hysteria2":"Hysteria2"]
+        var title: String? { Self.labels[kind] }
+        var transport: String { kind == "vless" ? "TCP" : kind == "wireguard" ? "UDP" : "QUIC" }
+        var security: String { kind == "vless" ? "REALITY" : kind == "wireguard" ? "WireGuard" : "TLS 1.3" }
+        var auth: String { ["tuic":"UUID + password","vless":"UUID","wireguard":"X25519"][kind] ?? "Password" }
+        var symbol: String { ["tuic":"waveform.path.ecg","vless":"lock.shield","wireguard":"shield.lefthalf.filled"][kind] ?? "bolt.horizontal.circle" }
+        let kind, host: String
+        let port: Int
+    }
+
 // Only this projection leaves the reader. Never pass the original JSON to SwiftUI.
 struct ProfileDetails: Identifiable {
     let host, kind, transport, security, sni, fingerprint, alpn, authentication, filteredJSON: String
@@ -38,6 +49,18 @@ struct ProfileDetails: Identifiable {
         guard let rows = settings[key] as? [Object], rows.count == 1, let row = rows.first,
               let address = row["address"] as? String, address.lowercased() == host.components(separatedBy: "~")[0].lowercased(),
               let port = row["port"] as? Int, (1...65535).contains(port) else { return nil }
+        if let meta = config["gostMulti"] as? Object {
+            guard proto == "socks", address == "127.0.0.1",
+                  let data = try? JSONSerialization.data(withJSONObject:meta),
+                  let node = try? JSONDecoder().decode(MultiNode.self,from:data),
+                  let label = node.title, (1...65535).contains(node.port) else { return nil }
+            let safe = ["protocol":label,"host":node.host,"port":String(node.port)]
+            guard let filtered = try? JSONSerialization.data(withJSONObject:safe,options:.prettyPrinted) else { return nil }
+            return Self(host:node.host,kind:label,transport:node.transport,
+                        security:node.security,sni:"—",fingerprint:"—",alpn:"—",
+                        authentication:node.auth,filteredJSON:String(decoding:filtered,as:UTF8.self),
+                        clientCertificate:false,validity:nil,certificateID:nil,port:node.port,id:host)
+        }
         let stream = ob["streamSettings"] as? Object ?? [:]
         let network = stream["network"] as? String ?? "tcp"
         let security = stream["security"] as? String ?? "none"

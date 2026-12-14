@@ -2,10 +2,7 @@ import SwiftUI
 import AppKit
 
 final class MultiSession: ObservableObject {
-    struct Node: Decodable {
-        let kind, host: String
-        let port: Int
-    }
+    typealias Node = MultiNode
     enum Phase { case empty, reading, invalid, reviewed, starting, listening, stopping, failed }
     @Published var open = false
     @Published private(set) var phase = Phase.empty
@@ -15,6 +12,31 @@ final class MultiSession: ObservableObject {
     private var process: Process?
     var editable: Bool { [.empty, .invalid, .reviewed, .failed].contains(phase) }
     private var script: String { Bundle.main.path(forResource:"multi",ofType:"py") ?? "" }
+
+    private var savedID: String?
+    init(id:String? = nil, node:Node? = nil) {
+        savedID = id
+        self.node = node
+        if id != nil { phase = .reviewed }
+    }
+
+    func save(_ model:ControlModel) {
+        guard phase == .reviewed, !model.busy else { return }
+        let input = String(decoding:payload,as:UTF8.self)
+        phase = .reading
+        model.busy = true
+        DispatchQueue.global(qos:.userInitiated).async {
+            let id = try? model.invoke("/usr/bin/python3",["-IB",self.script,"save"],input:input)
+            DispatchQueue.main.async {
+                model.busy = false
+                if id != nil {
+                    self.phase = .reviewed
+                    self.clear()
+                    model.command()
+                } else { self.phase = .failed }
+            }
+        }
+    }
 
     func clear() {
         guard editable else { return }
@@ -47,14 +69,14 @@ final class MultiSession: ObservableObject {
         guard editable, node != nil, !pin.isEmpty else { return }
         let p = Process(), input = Pipe(), output = Pipe()
         p.executableURL = URL(fileURLWithPath:"/usr/bin/python3")
-        p.arguments = ["-IB",script,"run",pin]
+        p.arguments = ["-IB",script,savedID == nil ? "run" : "saved",pin]
         p.standardInput = input
         p.standardOutput = output
         p.standardError = FileHandle.nullDevice
         pipe = input
         process = p
         phase = .starting
-        let bytes = payload
+        let bytes = savedID.map { Data(("\""+$0+"\"\n").utf8) } ?? payload
         DispatchQueue.global(qos:.userInitiated).async {
             do {
                 try p.run()
@@ -78,7 +100,7 @@ final class MultiSession: ObservableObject {
     }
 
     func stop() {
-        guard phase == .listening else { return }
+        guard phase == .listening || phase == .starting else { return }
         phase = .stopping
         try? pipe?.fileHandleForWriting.close()
     }
@@ -131,8 +153,8 @@ struct MultiProtocolButton: View {
                     tile("wireguard","WireGuard","UDP","shield.lefthalf.filled")
                     tile("vless","REALITY","VLESS · TCP","lock.shield")
                 }
-                Text(tr("Memory only. Independent of Smart, TUN and System Proxy. Closing this panel keeps the listener running until Stop or app exit.",
-                        "Только в памяти. Отдельно от Smart, TUN и системного прокси. После закрытия панели порт работает до остановки или выхода из приложения."))
+                Text(tr("Save stores credentials in local JSON. Enable each saved bridge before Speed Test or Smart. Full TUN needs numeric server IPs. Temporary mode uses port 19182.",
+                        "Сохранение записывает ключи в локальный JSON. Включите мосты перед тестом скорости или Smart. Full TUN требует IP сервера. Временный режим использует порт 19182."))
                     .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 HStack {
                     Button(tr("Paste","Вставить")) { session.review(try? ProfileClipboard.read(from:.general),model:model) }
@@ -151,6 +173,17 @@ struct MultiProtocolButton: View {
                     }
                     Text(verbatim:"SOCKS5 + HTTP   127.0.0.1:19182").foregroundStyle(NexusTheme.accent)
                 }.font(.body.monospaced()).frame(maxWidth:.infinity,alignment:.leading).padding().nexusPanel()
+                if !model.bridges.isEmpty {
+                    ScrollView {
+                        VStack {
+                            ForEach(model.bridges.keys.sorted(),id: \.self) { id in
+                                if let bridge = model.bridges[id] {
+                                    BridgeRow(model:model,bridge:bridge,id:id)
+                                }
+                            }
+                        }
+                    }.frame(height:min(160,CGFloat(model.bridges.count)*52))
+                }
                 HStack {
                     if pin.isEmpty { Text(tr("Pin sing-box in Settings","Выберите sing-box в настройках")) }
                     Spacer()
@@ -158,11 +191,40 @@ struct MultiProtocolButton: View {
                     if session.phase == .listening {
                         Button(tr("Stop","Остановить")) { session.stop() }.neonEdge()
                     } else {
-                        Button(tr("Start","Запустить")) { session.start(pin) }.neonEdge()
+                        Button(tr("Save to orbit","На орбиту")) { session.save(model) }.neonEdge()
+                            .disabled(session.phase != .reviewed || model.busy || model.tun || pin.isEmpty)
+                        Button(tr("Temporary","Временно")) { session.start(pin) }.neonEdge()
                             .disabled(!session.editable || session.node == nil || pin.isEmpty)
                     }
                 }
             }.padding(22).frame(width:610).background(NexusTheme.canvas)
         }
+    }
+}
+
+struct BridgeRow: View {
+    @ObservedObject var model:ControlModel
+    @ObservedObject var bridge:MultiSession
+    let id:String
+    var body: some View {
+        let on = bridge.phase == .listening
+        let pin = model.engines["sing-box"]?.pin ?? ""
+        let ru = InterfaceLanguage.code == "ru"
+        HStack {
+            Image(systemName:bridge.node?.symbol ?? "network")
+            Text(verbatim:model.displayName(id)).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            if bridge.phase == .failed {
+                Text(ru ? "Ошибка моста" : "Bridge failed").foregroundStyle(.orange)
+            }
+            if bridge.editable || on {
+                Button(on ? (ru ? "Отключить" : "Disable") : (ru ? "Включить" : "Enable")) {
+                    if on { bridge.stop() } else { bridge.start(pin) }
+                }.neonEdge(selected:on)
+                    .disabled(model.busy || (on ? model.tun || model.fallback?.hosts.contains(id) == true ||
+                        (id == model.activeHost && model.engines["xray"]?.active == true) : pin.isEmpty))
+            } else { ProgressView().controlSize(.small) }
+        }.foregroundStyle(on ? NexusTheme.signal : NexusTheme.accent)
+            .padding(6).nexusPanel()
     }
 }

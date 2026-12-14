@@ -116,6 +116,7 @@ private struct SmartOrbitBridge: View {
 }
 
 private struct SmartOrbitDecision: View {
+    let label: (String) -> String
     let decision: SmartDecision
     let active: String
     let ru: Bool
@@ -163,7 +164,7 @@ private struct SmartOrbitDecision: View {
             VStack(alignment:.leading,spacing:4) {
                 HStack(spacing:4) {
                     if current { Image(systemName:"bolt.fill").foregroundStyle(tint) }
-                    Text(host).lineLimit(1).truncationMode(.middle).font(.caption.bold())
+                    Text(label(host)).lineLimit(1).truncationMode(.middle).font(.caption.bold())
                 }
                 HStack(spacing:6) {
                     Label(delay+" ms",systemImage:"timer")
@@ -244,7 +245,7 @@ struct ProfilesView: View {
             }
             if let decision=model.smartDecision, decision.hosts.allSatisfy(visible.contains),
                model.fallback == nil || (model.tun && model.guardPending) {
-                SmartOrbitDecision(decision:decision,active:model.activeHost,
+                SmartOrbitDecision(label:model.displayName,decision:decision,active:model.activeHost,
                     ru:interfaceLocale.language.languageCode?.identifier == "ru")
             }
             if visible.isEmpty && !groups.current.isEmpty {
@@ -316,7 +317,7 @@ struct ProfilesView: View {
             SubscriptionSheet(model:model,groups:groups)
         }
         .sheet(item: $orbit.inspector) { item in
-            ProfileInspector(profile: item, reveal: protected ? nil : { reveal(item.id) }, close: { orbit.inspector = nil }, export: { await model.exportProfile(item, protected: protected) },
+            ProfileInspector(profile: item, reveal: protected ? nil : { reveal(item.id) }, close: { orbit.inspector = nil }, export: MultiSession.Node.labels.values.contains(item.kind) ? nil : { await model.exportProfile(item, protected: protected) },
                 manageIdentity: item.security == "TLS" && !protected ? AnyView(
                     IdentityButton(model: model, host: item.id, replace: item.clientCertificate, currentID: item.certificateID,
                                    onSaved: { orbit.inspector = nil }).disabled(locked || model.systemProxy.checking)) : nil)
@@ -434,7 +435,7 @@ struct ProfilesView: View {
     private var activeBadge: some View {
         HStack(spacing: 5) {
             Image(systemName: "bolt.fill")
-            Text(model.activeHost).lineLimit(1).truncationMode(.middle)
+            Text(model.displayName(model.activeHost)).lineLimit(1).truncationMode(.middle)
             if let result = checks.results[model.activeHost] {
                 Text(uiText(result.label)).foregroundStyle(checks.tint(model.activeHost))
             }
@@ -505,7 +506,7 @@ struct ProfilesView: View {
             Button { orbit.selected = host } label: {
                 HStack {
                     Image(systemName: model.protectedProfiles.contains(host) ? "lock.fill" : "server.rack")
-                    Text(host).lineLimit(1)
+                    Text(model.displayName(host)).lineLimit(1)
                     Spacer()
                     if checks.winner == host { Image(systemName:"crown.fill").foregroundStyle(NexusTheme.signal) }
                     if checks.current == host {
@@ -600,7 +601,7 @@ struct ProfilesView: View {
 
     private var profileTitle: some View {
         HStack {
-            Text(chosen.isEmpty ? "Select a server" : chosen).font(.title2.bold()).lineLimit(1)
+            Text(chosen.isEmpty ? "Select a server" : model.displayName(chosen)).font(.title2.bold()).lineLimit(1)
             Spacer()
             if let details = orbit.details, details.id.lowercased() == chosen.lowercased() {
                 Text(details.summary).font(.caption.monospaced()).foregroundStyle(.secondary)
@@ -670,9 +671,13 @@ struct ProfilesView: View {
                     .buttonStyle(CyberButton(kind: .primary)).disabled(locked || chosen.isEmpty || chosen == model.activeHost)
                 }
             }
+            if let bridge = model.bridges[chosen] {
+                Button("Multi") { model.multi.open = true }.neonEdge(selected:bridge.phase == .listening)
+            } else {
             IdentityButton(model: model, host: chosen, replace: orbit.details?.clientCertificate == true, currentID: orbit.details?.certificateID)
                 .disabled(locked || protected || orbit.details?.id != chosen
                           || orbit.details?.security != "TLS" || model.systemProxy.checking)
+            }
             Button { checks.prepare([chosen], protected: model.protectedProfiles) } label: {
                 Label("Test", systemImage: "waveform.path.ecg")
             }.disabled(checks.running || model.busy || orbit.inspectingVault || !model.profiles.contains(chosen)
@@ -686,10 +691,10 @@ struct ProfilesView: View {
                 Button("Edit") {
                     orbit.editingHost = chosen
                     orbit.editing = true
-                }.disabled(locked || chosen == model.activeHost || !model.profiles.contains(chosen))
+                }.disabled(locked || model.bridges[chosen] != nil || chosen == model.activeHost || !model.profiles.contains(chosen))
                 Menu("More") {
                     Button("Check JSON") { model.command("xray", "check-profile", chosen) }
-                    Button("Duplicate") { model.command("xray", "duplicate-profile", chosen) }.disabled(locked)
+                    Button("Duplicate") { model.command("xray", "duplicate-profile", chosen) }.disabled(locked || model.bridges[chosen] != nil)
                     Button("Archive") {
                         orbit.editingHost = chosen
                         orbit.confirmingArchive = true
@@ -739,7 +744,7 @@ struct ProfilesView: View {
                 ZStack {
                     Circle().fill(RadialGradient(colors: [.white.opacity(0.9), .cyan.opacity(0.65), Color(red: 0.05, green: 0.20, blue: 0.34), NexusTheme.canvas], center: .topLeading, startRadius: 0, endRadius: size))
                     Circle().strokeBorder(checks.tint(host).opacity(0.9), lineWidth: checks.results[host] == nil && checks.current != host ? 1 : 3)
-                    Image(systemName: model.protectedProfiles.contains(host) ? "lock.fill" : central ? "bolt.fill" : "server.rack").font(.system(size: size * 0.34)).foregroundStyle(.white)
+                    Image(systemName: model.protectedProfiles.contains(host) ? "lock.fill" : model.bridges[host]?.node?.symbol ?? (central ? "bolt.fill" : "server.rack")).font(.system(size: size * 0.34)).foregroundStyle(.white)
                     if let plan = model.fallback, plan.hosts.contains(host) {
                         let tint = host == plan.primary ? NexusTheme.accent : Color.orange
                         Circle().stroke(tint,style:StrokeStyle(lineWidth:1.6,dash:[5,4]))
@@ -766,7 +771,7 @@ struct ProfilesView: View {
                 }.frame(width: size, height: size).shadow(color: .cyan.opacity(chosen == host || orbit.hovered == host ? 0.65 : 0.2), radius: 12)
                 if !central {
                     HStack(spacing: 5) {
-                        Text(host.contains("~") ? host : String(host.split(separator: ".").first ?? ""))
+                        Text(model.bridges[host] != nil ? model.displayName(host) : host.contains("~") ? host : String(host.split(separator: ".").first ?? ""))
                             .font(.caption).lineLimit(1).truncationMode(.middle)
                         if checks.current == host {
                             Text("Testing…").font(.caption2).foregroundStyle(.orange)

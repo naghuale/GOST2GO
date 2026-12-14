@@ -19,8 +19,11 @@ struct SpeedPanel: View {
                     .font(.title2.bold()).foregroundStyle(NexusTheme.accent)
                 Spacer()
                 Picker("Profile",selection:$selected) {
-                    ForEach(names,id:\.self) { name in Text(verbatim:name).tag(name) }
+                    ForEach(names,id:\.self) { name in Text(verbatim:model.displayName(name)).tag(name) }
                 }.frame(width:330).disabled(checks.running)
+            }
+            if let bridge = model.bridges[selected] {
+                BridgeRow(model:model,bridge:bridge,id:selected)
             }
             let recent = samples.prefix(16).reversed()
             VStack(spacing:10) {
