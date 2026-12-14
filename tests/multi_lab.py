@@ -35,11 +35,11 @@ def read(s,n):
         buf+=chunk
     return buf
 
-import multi, contextlib, threading, select
+import ssl, multi, contextlib, threading, select
 assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
 def keys(kind):
     output=subprocess.check_output([SB,'generate',kind+'-keypair'],text=True)
-    return [line.split()[-1] for line in output.strip().splitlines()]
+    return [line.split()[-1] for line in output.strip().splitlines() if line.strip() and len(line.split()[-1]) in (43,44)]
 
 @contextlib.contextmanager
 def process(args,data=None,keep=False):
@@ -60,16 +60,17 @@ def process(args,data=None,keep=False):
 
 def echo(listener):
     while True:
-        c,_=listener.accept()
+        try: c,_=listener.accept()
+        except OSError: return
         with c:
             try: c.sendall(read(c,4096))
             except (OSError,EOFError): pass
 
-def probe():
+def probe(target):
     with socket.create_connection((HOST,multi.PORT),timeout=10) as c:
         c.sendall(bytes([5,1,0]))
         assert read(c,2)==bytes([5,0])
-        c.sendall(bytes([5,1,0,1])+socket.inet_aton(HOST)+struct.pack('!H',19410))
+        c.sendall(bytes([5,1,0,1])+socket.inet_aton(target)+struct.pack('!H',19410))
         h=read(c,4)
         assert h[1]==0
         read(c,{1:4,4:16}[h[3]]+2)
@@ -114,7 +115,7 @@ def test(kind):
                       str(Path(multi.__file__).parent),SB],cfg,True) as client:
             try:
                 assert select.select([client.stdout],[],[],8)[0] and client.stdout.readline()==b'ready\n'
-                probe()
+                probe('10.10.0.1' if kind=='wireguard' else HOST)
             finally:
                 client.stdin.close()
                 client.wait(timeout=6)
@@ -124,8 +125,22 @@ def test(kind):
 with tempfile.TemporaryDirectory() as tmp:
     os.chdir(tmp)
     certs()
-    with socket.socket() as listener, process(['openssl','s_server','-accept',HOST+':19412',
-                    '-cert','server.crt','-key','server.key','-www','-quiet']):
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain('server.crt','server.key')
+    ctx.set_alpn_protocols(['h2','http/1.1'])
+    def handshake(server):
+        while True:
+            try: c,_=server.accept()
+            except OSError: return
+            try:
+                with ctx.wrap_socket(c,server_side=True) as tls:
+                    tls.settimeout(3)
+                    tls.recv(1024)
+            except OSError: pass
+    with socket.socket() as listener, socket.socket() as server:
+        server.bind((HOST,19412))
+        server.listen()
+        threading.Thread(target=handshake,args=(server,),daemon=True).start()
         listener.bind((HOST,19410))
         listener.listen()
         threading.Thread(target=echo,args=(listener,),daemon=True).start()
