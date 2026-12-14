@@ -38,8 +38,10 @@ def read(s,n):
 import ssl, multi, contextlib, threading, select
 assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted'
 def keys(kind):
-    output=subprocess.check_output([SB,'generate',kind+'-keypair'],text=True)
-    return [line.split()[-1] for line in output.strip().splitlines() if line.strip() and len(line.split()[-1]) in (43,44)]
+    priv=subprocess.check_output(['/opt/homebrew/opt/openssl@3/bin/openssl','genpkey','-algorithm','X25519','-outform','DER'])
+    pub=subprocess.check_output(['/opt/homebrew/opt/openssl@3/bin/openssl','pkey','-inform','DER','-pubout','-outform','DER'],input=priv)
+    encode=lambda x: base64.b64encode(x[-32:]).decode() if kind=='wireguard' else base64.urlsafe_b64encode(x[-32:]).decode().rstrip('=')
+    return encode(priv),encode(pub)
 
 @contextlib.contextmanager
 def process(args,data=None,keep=False):
@@ -97,9 +99,13 @@ def test(kind):
         output=dict(type='direct')
         if kind=='vless':
             priv,pub=keys('reality')
-            inbound.update(users=[dict(uuid=uid)],tls=dict(enabled=True,server_name='server.test',
-                reality=dict(enabled=True,handshake=dict(server=HOST,server_port=19412),
-                             private_key=priv,short_id=['1234abcd'])))
+            cmd=[XR,'run','-config','stdin:']
+            inbound=dict(protocol='vless',listen=HOST,port=port,
+                         settings=dict(clients=[dict(id=uid)],decryption='none'),
+                         streamSettings=dict(network='tcp',security='reality',
+                            realitySettings=dict(target=HOST+':19412',serverNames=['server.test'],
+                                                 privateKey=priv,shortIds=['1234abcd'])))
+            output=dict(protocol='freedom',settings=dict(redirect=HOST+':19410'))
             raw=f'vless://{uid}@{HOST}:{port}?security=reality&sni=server.test&pbk={pub}&sid=1234abcd'
         else:
             if kind=='tuic':
