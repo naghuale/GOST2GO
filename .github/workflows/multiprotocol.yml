@@ -1,0 +1,24 @@
+name: Beta 2.2 loopback
+on:
+  push:
+    branches: [lab/beta-2.0]
+    paths: [Sources/multi.py, tests/multi_lab.py, .github/workflows/multiprotocol.yml]
+permissions:
+  contents: read
+jobs:
+  protocols:
+    if: github.repository == 'naghuale/GOST2GO'
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Loopback protocols
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          export HOME="$RUNNER_TEMP/gost-lab"
+          mkdir "$HOME"
+          /usr/bin/python3 -IB tools/ci_cores.py
+          /usr/bin/python3 -IBu tests/multi_lab.py
