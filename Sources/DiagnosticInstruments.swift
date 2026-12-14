@@ -100,6 +100,7 @@ struct ProcessBreakdown: View {
     var body: some View {
         let _ = interfaceLocale
         VStack(alignment: .leading, spacing: 12) {
+            PerformanceBoard(history: history)
             HStack {
                 Label("Process history", systemImage:"chart.xyaxis.line").font(.headline)
                 Spacer()
@@ -167,5 +168,69 @@ struct HostDiagnostics: View {
             }.font(NexusTheme.metric)
             Text("CPU across all cores · 0–100%. Load 1m is the system load average, not a percentage.").font(.caption).foregroundStyle(.secondary)
         }.padding().nexusPanel()
+    }
+}
+
+private struct PerformanceBoard: View {
+    @ObservedObject var history: ServiceHistory
+    @Environment(\.locale) private var locale
+    private var ru: Bool { locale.language.languageCode?.identifier == "ru" }
+    private let colors: [Color] = [NexusTheme.accent, .mint, .orange]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(ru ? "Производительность" : "Performance", systemImage: "gauge.with.dots.needle.67percent")
+                    .font(.headline).foregroundStyle(NexusTheme.accent)
+                Spacer()
+                Button(ru ? "Запомнить простой" : "Capture idle") {
+                    var traces = history.traces
+                    for i in traces.indices { traces[i].capture() }
+                    history.traces = traces
+                }.disabled(!history.traces.contains { $0.points.count >= 5 })
+                Button(ru ? "Сбросить" : "Reset") {
+                    for i in history.traces.indices { history.traces[i].reference = nil }
+                }.disabled(!history.traces.contains { $0.reference?.first.flatMap { $0 } != nil })
+            }
+            HStack(spacing: 10) {
+                ForEach(0..<3, id: \.self) { i in
+                    column(i, history.traces[i])
+                }
+            }
+            Text(ru ? "Сохраните простой до запуска нагрузки. Δ — разница со средним за 5 замеров. Мощность оценена по энергии процесса в macOS. Прочерк означает отсутствие данных." : "Capture idle before applying load. Δ compares with the mean of five samples. Power is estimated from macOS process energy. A dash means no data.")
+                .font(.caption).foregroundStyle(NexusTheme.muted).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func column(_ i: Int, _ series: ServiceTrend) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(["Xray","sing-box","GOST2GO"][i]).bold()
+                Spacer()
+                Text(series.last.map { "PID \($0.pid)" } ?? "—").font(.caption.monospaced())
+            }
+            ForEach(0..<3, id: \.self) { k in
+                let samples = series.metrics[k]
+                let base = series.reference?[k]
+                Divider()
+                HStack {
+                    Label(["CPU", "RSS", ru ? "Оценка" : "Estimate"][k],
+                          systemImage: ["cpu","memorychip","bolt.fill"][k])
+                        .foregroundStyle(colors[k])
+                    Spacer()
+                    Text(samples.last.map { String(format:"%.1f", $0) + ["%", " MiB", ru ? " мВт" : " mW"][k] } ?? "—")
+                        .bold()
+                }.font(NexusTheme.metric)
+                MetricWave(points: samples, tint: colors[k]).frame(height: 32)
+                HStack {
+                    Text(ru ? "Простой" : "Idle")
+                    Text(base.map { String(format:"%.1f", $0) } ?? "—")
+                    Spacer()
+                    if let base, let now = samples.last {
+                        Text(String(format:"Δ %+.1f", now - base))
+                    }
+                }.font(.caption.monospacedDigit()).foregroundStyle(NexusTheme.muted)
+            }
+        }.padding(12).frame(maxWidth:.infinity).nexusPanel()
     }
 }

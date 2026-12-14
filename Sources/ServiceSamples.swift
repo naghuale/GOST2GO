@@ -8,6 +8,18 @@ struct ServiceSample {
     let cpu: UInt64
     let rss: UInt64
     let threads: Int32
+    var energyNJ: UInt64?
+
+    private static func energy(_ pid: Int32) -> UInt64? {
+        var usage = rusage_info_v6()
+        let status = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V6, $0)
+            }
+        }
+        // Some systems return a permanent zero for unsupported accounting.
+        return status == 0 && usage.ri_energy_nj > 0 ? usage.ri_energy_nj : nil
+    }
 
     static func read(_ pid: Int32, expected: String? = nil) -> Self? {
         var info = proc_taskallinfo()
@@ -25,7 +37,7 @@ struct ServiceSample {
         let ns = UInt64(Double(ticks) * Double(scale.numer) / Double(scale.denom))
         return Self(pid: pid, start: info.pbsd.pbi_start_tvsec * 1_000_000 + info.pbsd.pbi_start_tvusec,
                     time: ProcessInfo.processInfo.systemUptime, cpu: ns,
-                    rss: task.pti_resident_size, threads: task.pti_threadnum)
+                    rss: task.pti_resident_size, threads: task.pti_threadnum, energyNJ: energy(pid))
     }
 
     static func core(_ name: String, home: URL, pin: String, previous: ServiceSample?) -> Self? {
@@ -68,14 +80,33 @@ struct ServiceSample {
 struct ServiceTrend {
     var last: ServiceSample?
     var points = [Double]()
+    var memory = [Double]()
+    var power = [Double]()
+    var reference: [Double?]?
+
+    var metrics: [[Double]] { [points, memory, power] }
+
+    mutating func capture() {
+        reference = metrics.map { values -> Double? in
+            let window = values.suffix(5)
+            return window.count == 5 ? window.reduce(0,+) / 5 : nil
+        }
+    }
+
     mutating func record(_ sample: ServiceSample?) {
         defer { last = sample }
         guard let sample, let last, last.pid == sample.pid, last.start == sample.start,
               sample.time > last.time, sample.time - last.time < 8, sample.cpu >= last.cpu else {
-            points.removeAll()
+            self = ServiceTrend()
             return
         }
         points.append(Double(sample.cpu - last.cpu) / (sample.time - last.time) / 10_000_000)
-        if points.count > 30 { points.removeFirst() }
+        memory.append(Double(sample.rss) / 1048576)
+        if let end = sample.energyNJ, let begin = last.energyNJ, end >= begin {
+            // nJ per second to mW. Never bridge unavailable intervals.
+            power.append(Double(end - begin) / (sample.time - last.time) / 1e6)
+        } else { power.removeAll() }
+        if points.count > 30 { points.removeFirst(); memory.removeFirst() }
+        if power.count > 30 { power.removeFirst() }
     }
 }
