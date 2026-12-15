@@ -23,7 +23,6 @@ class Session:
         self.path=engine.ROOT/'session.json'
         self.config=digest(self.path)
         self.profile=digest(engine.ROOT/'xray.json')
-        self.changed=asyncio.Event()
         self.pid=proxycheck.managed_pid('xray',19081)
         pin=json.loads((engine.ROOT/'xray/state.json').read_bytes())['pin']
         self.exe=engine.session_exe(engine.verified('xray',pin))

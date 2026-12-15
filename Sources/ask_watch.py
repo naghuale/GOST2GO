@@ -110,6 +110,7 @@ async def run(commands,gate,restart,server,pin):
     if guarded:
         import ask_recovery
         gate.session=await asyncio.to_thread(ask_recovery.Session)
+        gate.session.changed=asyncio.Event()
         gate.monitor=asyncio.create_task(gate.session.monitor(gate))
     while True:
         proc=await asyncio.create_subprocess_exec(sys.executable,'-IBu',str(Path(sys.argv[0]).resolve()),
