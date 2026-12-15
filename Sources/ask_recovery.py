@@ -60,21 +60,36 @@ async def supervise(reader,emit,restart):
     with socket.socket() as listener:
         listener.bind(('127.0.0.1',0))
         files,pin=await asyncio.to_thread(transparent_ask.material)
-        emit(dict(event='ready',port=listener.getsockname()[1],pin=pin))
-        auth=await reader.readline()
-        if not auth or json.loads(auth).get('stop'): return
-        session=await asyncio.to_thread(Session)
-        monitor=asyncio.create_task(session.monitor(emit))
+        monitor=None
         controller=None
         denies=[]
         resumes=0
         try:
             for index in range(4):
-                session.check()
+                if index: session.check()
                 proc=await asyncio.create_subprocess_exec(sys.executable,'-IBu',sys.argv[0],
                     *sys.argv[1:],'--watcher',str(listener.fileno()),pass_fds=(listener.fileno(),),
                     stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE)
-                proc.stdin.write(json.dumps([files,pin]).encode()+b'\n'+auth)
+                try:
+                    proc.stdin.write(json.dumps([files,pin]).encode()+b'\n')
+                    ready=json.loads(await asyncio.wait_for(proc.stdout.readline(),6))
+                    if ready!=dict(event='ready',port=listener.getsockname()[1],pin=pin):
+                        raise ValueError('Listener mismatch')
+                    if not index:
+                        # Accept and discard pre-authorization traffic before advertising the port.
+                        emit(ready)
+                        auth=await reader.readline()
+                        if not auth or json.loads(auth).get('stop'):
+                            proc.stdin.close()
+                            await proc.wait()
+                            return
+                        session=await asyncio.to_thread(Session)
+                        monitor=asyncio.create_task(session.monitor(emit))
+                    proc.stdin.write(auth)
+                except BaseException:
+                    if proc.returncode is None: proc.kill()
+                    await proc.wait()
+                    raise
                 resumed=False
                 command=asyncio.create_task(reader.readline())
                 event=asyncio.create_task(proc.stdout.readline())
@@ -124,5 +139,6 @@ async def supervise(reader,emit,restart):
                 if index: await asyncio.sleep(.1*index)
         finally:
             if controller: controller.stdin.close()
-            monitor.cancel()
-            await asyncio.gather(monitor,return_exceptions=True)
+            if monitor:
+                monitor.cancel()
+                await asyncio.gather(monitor,return_exceptions=True)
