@@ -30,6 +30,7 @@ children=[]
 path=engine.identity(os.getpid())
 assert path.startswith('/')
 seen=[]
+forbidden=set()
 def launch(args,**kw):
     p=subprocess.Popen(args,**kw)
     children.append(p)
@@ -63,8 +64,8 @@ class UDP(socketserver.BaseRequestHandler):
     conns={}
     def handle(self):
         data,sock=self.request
-        if data==b'datagram':
-            seen.append('udp')
+        if data.startswith(b'datagram'):
+            seen.append(data)
             sock.sendto(data,self.client_address)
             return
         seen.append('quic')
@@ -77,13 +78,15 @@ class UDP(socketserver.BaseRequestHandler):
 def datagram(ip,port,quic,allowed,probe=False):
     before=len(seen)
     ok=False
+    marker=b'datagram:'+str(port).encode()+b':'+os.urandom(8)
+    if not quic and not allowed: forbidden.add(marker)
     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as s:
         s.settimeout(1.5 if probe else (3 if allowed else .65))
         s.connect((ip,port))
         try:
             if not quic:
-                s.send(b'datagram')
-                ok=s.recv(1024)==b'datagram'
+                s.send(marker)
+                ok=s.recv(1024)==marker
             else:
                 q=QuicConnection(configuration=clientcfg)
                 q.connect(s.getpeername(),time.monotonic())
@@ -95,9 +98,12 @@ def datagram(ip,port,quic,allowed,probe=False):
                     if ok: break
         except (socket.timeout,ConnectionRefusedError,ConnectionResetError):
             pass
-    print(ip,port,'QUIC' if quic else 'UDP',ok,'received',len(seen)-before)
+    delta=seen[before:]
+    hits=delta.count('quic' if quic else marker)
+    print(ip,port,'QUIC' if quic else 'UDP',ok,'matched',hits,'other QUIC',0 if quic else delta.count('quic'))
+    assert not forbidden.intersection(seen), 'forbidden UDP payload reached receiver'
     if probe: return ok
-    assert ok==allowed and (allowed or len(seen)==before)
+    assert ok==allowed and (hits>0)==allowed
 def tcp(ip,port):
     s=socket.create_connection((ip,port),timeout=7)
     s.sendall(b'ping')
@@ -245,4 +251,5 @@ finally:
     for child in reversed(children):kill(child)
     tun.release_guard()
     wait(lambda:routes()==original)
-    print('PASS cleanup')
+    assert not forbidden.intersection(seen)
+    print('PASS cleanup, zero forbidden UDP payloads')
