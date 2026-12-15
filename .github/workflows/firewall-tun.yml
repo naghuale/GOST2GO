@@ -1,8 +1,8 @@
-name: Firewall 2.0 isolated macOS
+name: Firewall 2.1 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:

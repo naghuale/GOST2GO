@@ -11,7 +11,7 @@ if sys.argv[1:]==['worker','--transparent']:
     import first_request
     # The disposable Xray uses a fixture config, not an installed profile.
     first_request.proxycheck.managed_pid=lambda *_: int(os.environ['LAB_XRAY'])
-    asyncio.run(first_request.main())
+    asyncio.run(first_request.main(json.loads(os.environ['LAB_RESTART'])))
     sys.exit()
 
 assert __debug__ and sys.platform=='darwin' and os.getuid()==0
@@ -106,55 +106,98 @@ def closed(s):
     except (ConnectionResetError,BrokenPipeError): return True
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
-    cfg['log']['level']='debug'
+    cfg['log']['level']='warn'
     inbound=cfg['inbounds'][0]
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     name=inbound['interface_name']
     ask=mode in ('manual','silent')
     if ask:
-        control=launch([base/'controller',Path(__file__).resolve(),mode,str(os.getpid())],stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,text=True,env={**os.environ,'LAB_XRAY':str(x.pid)})
+        log=base/(mode+'.events')
+        log.write_text('')
+        args=[str(base/'controller'),str(Path(__file__).resolve()),mode,str(os.getpid()),str(log)]
+        control=launch(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
+            env={**os.environ,'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
         port,pin,worker=read(control).split()
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
-        control.stdin.write(json.dumps(dict(paths=[path],token=token))+'\n')
-        control.stdin.flush()
-        assert read(control)=='armed'
     else:
         tun.application_rules(cfg,json.dumps({path:mode}),'',True)
     scoped='block drop out quick on ! '+name+' proto { tcp udp } from any to { '+', '.join(ips)+' }\n'
     with patch.object(tun,'guard_rules',return_value=scoped): tun.arm_guard(name,'1.1.1.1','443')
-    sb=start('sing-box',cfg)
-    wait(lambda:all(tun.route_to(ip).get('interface')==name for ip in ips))
-    time.sleep(3)
-    print(mode,'TUN and PF ready')
-    datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
-    datagram(ips[1],443,True,mode=='PROXY')
-    if mode in ('NO-QUIC','PROXY'): datagram(ips[0],8443,True,mode=='PROXY')
     if ask:
+        # No credential delivery until the full first second has been sampled.
+        # PF already active, including the interval before host routes exist.
+        tun.inspect_guard()
+        started=time.monotonic()
+        def probes():
+            offsets=[]
+            while time.monotonic()-started<1.2:
+                offsets.append(time.monotonic()-started)
+                for ip in ips:
+                    af=socket.AF_INET6 if ':' in ip else socket.AF_INET
+                    with socket.socket(af,socket.SOCK_DGRAM) as d, socket.socket(af) as t:
+                        t.setblocking(False)
+                        t.connect_ex((ip,9443))
+                        try: d.sendto(b'datagram',(ip,8123))
+                        except OSError: pass
+                        q=QuicConnection(configuration=clientcfg)
+                        q.connect((ip,443),time.monotonic())
+                        for data,_ in q.datagrams_to_send(time.monotonic()):
+                            try: d.sendto(data,(ip,443))
+                            except OSError: pass
+                time.sleep(.045)
+            return offsets
+        before=len(seen)
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            sampling=pool.submit(probes)
+            sb=start('sing-box',cfg)
+            offsets=sampling.result()
+        assert offsets[0]<.1 and offsets[-1]>=1 and len(offsets)>=8 and len(seen)==before
+        tun.inspect_guard()
+        print(mode,'startup samples',len(offsets),'first ms',round(offsets[0]*1000),'receiver delta',len(seen)-before)
+    else:
+        sb=start('sing-box',cfg)
+    wait(lambda:all(tun.route_to(ip).get('interface')==name for ip in ips))
+    if ask:
+        control.stdin.write(json.dumps(dict(paths=[path],token=token))+'\n')
+        control.stdin.flush()
+        assert read(control)=='armed'
+        decision='automatic' if mode=='silent' else 'manual'
+        for ip,num,is_quic,allow in [(ips[0],8124,False,False),(ips[1],8444,True,False),
+                                     (ips[0],8123,False,True),(ips[1],443,True,True),(ips[0],8443,True,True)]:
+            datagram(ip,num,is_quic,allow)
+            event=read(control)
+            print('ASK',event)
+            assert event==('QUIC' if is_quic else 'UDP')+' '+(decision if allow else 'deny')
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
             opening=pool.submit(tcp,ips[0],443)
-            assert read(control)==('automatic' if mode=='silent' else 'manual')
+            assert read(control)=='TCP '+decision
             active=opening.result()
             assert active.recv(4)==b'ping'
-            print(mode,'verified PID and TCP echo')
             before=len(seen)
             pending=pool.submit(tcp,ips[1],9443)
-            try:
-                assert read(control)==('automatic' if mode=='silent' else 'manual')
-                kill(control)
-                try: assert closed(pending.result())
-                except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
-                assert closed(active)
-            finally: active.close()
-            wait(lambda:worker not in subprocess.check_output(['/bin/ps','-axo','pid='],text=True).split())
-            try:
-                with tcp(ips[0],443) as fresh: assert closed(fresh)
+            assert read(control)=='TCP '+decision
+            killed=time.monotonic()
+            kill(control)
+            try: assert closed(pending.result())
             except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
-            datagram(ips[1],8123,False,False)
-            datagram(ips[0],443,True,False)
+            assert closed(active)
+            active.close()
             assert len(seen)==before
             tun.inspect_guard()
-            print(mode,'SIGKILL: pending + established closed, fresh TCP/UDP/QUIC blocked')
+            wait(lambda:'armed' in log.read_text())
+            print(mode,'SIGKILL recovered ms',round((time.monotonic()-killed)*1000))
+            with tcp(ips[0],443) as fresh: assert fresh.recv(4)==b'ping'
+            datagram(ips[0],8123,False,True)
+            datagram(ips[1],443,True,True)
+            datagram(ips[0],8124,False,False)
+            assert log.read_text().splitlines()==['armed','TCP '+decision,'UDP '+decision,'QUIC '+decision,'UDP deny']
+        # Only the disposable worker, still holding its original pinned listener.
+        assert 'firewall_tun.py worker' in subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
+        os.kill(int(worker),15)
+    else:
+        datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
+        datagram(ips[1],443,True,mode=='PROXY')
+        if mode in ('NO-QUIC','PROXY'): datagram(ips[0],8443,True,mode=='PROXY')
     kill(sb)
     wait(lambda:routes()==original)
     tun.release_guard()

@@ -3,6 +3,9 @@ import Foundation
 struct AskTarget:Codable,Hashable {
     let path,host:String
     let port:Int
+    // A missing value is the original TCP encoding in saved rules.
+    var datagram:String? = nil
+    var network:String { datagram ?? "TCP" }
     var address:String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
     var name:String { URL(fileURLWithPath:path).lastPathComponent }
 }
@@ -11,10 +14,10 @@ struct AskRule:Codable {
     let allow:Bool
     var pin:String? = nil
 }
-enum AskScope:Int,CaseIterable {
+enum AskScope:Int,CaseIterable,Codable {
     case exact,host,port,all
     func matches(_ original:AskTarget,_ next:AskTarget)->Bool {
-        guard original.path==next.path else { return false }
+        guard original.network==next.network,original.path==next.path else { return false }
         switch self {
         case .exact: return original==next
         case .host: return original.host==next.host
@@ -24,15 +27,15 @@ enum AskScope:Int,CaseIterable {
     }
     func label(_ target:AskTarget,ru:Bool)->String {
         switch self {
-        case .exact: return target.address+" · TCP"
-        case .host: return target.host+(ru ? " · все порты TCP" : " · all TCP ports")
-        case .port: return (ru ? "Любой адрес" : "Any host")+" · TCP "+String(target.port)
-        case .all: return ru ? "Все TCP-соединения процесса" : "All TCP connections for this executable"
+        case .exact: return target.address+" · "+target.network
+        case .host: return target.host+(ru ? " · все порты " : " · all ports ")+target.network
+        case .port: return (ru ? "Любой адрес" : "Any host")+" · "+target.network+" "+String(target.port)
+        case .all: return target.network+(ru ? " · все соединения процесса" : " · all connections for this executable")
         }
     }
 }
 enum AskDuration { case once,session,always }
-struct SessionDecision {
+struct SessionDecision:Codable {
     let target:AskTarget
     let scope:AskScope
     let allow:Bool

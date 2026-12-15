@@ -1,9 +1,9 @@
-"""Opt-in loopback SOCKS5 CONNECT gate. No DNS, UDP, or direct fallback."""
+"""Opt-in loopback SOCKS5 CONNECT gate. Full TUN also supports gated datagrams."""
 import asyncio, ipaddress, json, os, re, secrets, subprocess, sys
 from pathlib import Path
 if __name__ == '__main__':
     sys.path.insert(0,str(Path(__file__).resolve().parent))
-import engine, proxycheck, socket_stats, transparent_ask
+import engine, proxycheck, socket_stats, transparent_ask, ask_datagram
 
 HOST='127.0.0.1'
 PORT=19082
@@ -38,12 +38,12 @@ def matching_processes(data,path,ip,port):
             if engine.identity(pid)==path: matches.add(pid)
     return matches
 
-def tun_owner(path,host,port):
+def tun_owner(path,host,port,net="TCP"):
     # CONNECT has no source port. A collision must never select an arbitrary PID.
     try:
         ip=ipaddress.ip_address(host)
         data=subprocess.check_output(['/usr/sbin/lsof','-nP','-a','-u',str(os.getuid()),
-            f'-iTCP:{port}','-sTCP:ESTABLISHED,SYN_SENT','-Fpn'],stderr=subprocess.DEVNULL,
+            *( [f'-iTCP:{port}','-sTCP:ESTABLISHED,SYN_SENT'] if net=='TCP' else [f'-iUDP:{port}'] ),'-Fpn'],stderr=subprocess.DEVNULL,
             text=True,timeout=2)
         candidates=matching_processes(data,path,ip,port)
         if len(candidates)==1: return candidates.pop()
@@ -101,6 +101,9 @@ class Gate:
         self.clients=set()
         self.pending={}
         self.auth={}
+        self.datagrams={}
+        self.handlers=set()
+        self.online=True
 
     def answer(self,msg):
         item=self.waiting.get(msg.get('id'))
@@ -111,9 +114,9 @@ class Gate:
         token=secrets.token_hex(16)
         result=asyncio.get_running_loop().create_future()
         self.waiting[token]=result
-        path,host,port,_=key
+        path,host,port,_,network,*_=key
         try:
-            self.emit(dict(event='ask',id=token,path=path,pid=pid,host=host,port=port))
+            self.emit(dict(event='ask',id=token,network=network,path=path,pid=pid,host=host,port=port))
             return await asyncio.wait_for(result,TIMEOUT)
         finally:
             self.waiting.pop(token,None)
@@ -121,33 +124,46 @@ class Gate:
             self.emit(dict(event='closed',id=token))
 
     async def handle(self,reader,writer,transparent=False):
-        if len(self.clients)>=64:
+        if not self.online or len(self.clients)>=64:
             writer.close()
             return
         self.clients.add(writer)
+        self.handlers.add(asyncio.current_task())
+        network="TCP"
         upstream=None
         streams=[]
         started=False
         try:
             loop=asyncio.get_running_loop()
             if transparent:
-                path,host,port,packet=await asyncio.wait_for(transparent_ask.connect(reader,self.auth,normalize),5)
-                pid=await loop.run_in_executor(None,tun_owner,path,host,port)
+                first=await asyncio.wait_for(reader.readexactly(1),5)
+                if first==b'C':
+                    path,host,port,packet=await asyncio.wait_for(transparent_ask.connect(reader,self.auth,normalize,first),5)
+                else:
+                    network='UDP'
+                    path,network,host,port,dest,data=await asyncio.wait_for(
+                        ask_datagram.handshake(reader,first,self.datagrams,normalize),5)
+                pid=await loop.run_in_executor(None,tun_owner,path,host,port,network)
             else:
                 host,port,packet=await asyncio.wait_for(request(reader,writer),5)
                 listener=writer.get_extra_info('sockname')[1]
                 peer=writer.get_extra_info('peername')[1]
                 pid,path=await loop.run_in_executor(None,owner,listener,peer)
-            key=path,host,port,pid
+            # One user grant per datagram association, including concurrent flows.
+            key=(path,host,port,pid,network,None if network=='TCP' else id(writer))
             if key not in self.pending:
                 if len(self.pending)>=12:
+                    self.emit(dict(event='blocked',path=path,host=host,port=port,pid=pid,network=network,id=secrets.token_hex(16)))
                     return
                 self.pending[key]=asyncio.create_task(self.decide(key,pid))
             if not await asyncio.shield(self.pending[key]) or reader.at_eof():
                 return
-            if transparent and pid and await loop.run_in_executor(None,tun_owner,path,host,port)!=pid:
+            if transparent and pid and await loop.run_in_executor(None,tun_owner,path,host,port,network)!=pid:
                 return
             if not transparent and await loop.run_in_executor(None,owner,listener,peer)!=(pid,path):
+                return
+            if network!='TCP':
+                await ask_datagram.relay(self,reader,writer,dest,data,normalize)
                 return
             expected=await loop.run_in_executor(None,self.verify)
             if not expected:
@@ -172,14 +188,60 @@ class Gate:
                 task.cancel()
             if upstream:
                 upstream.close()
-            if not started and not writer.is_closing():
+            if network=="TCP" and not started and not writer.is_closing():
                 writer.write(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n' if transparent else DENIED)
             writer.close()
             self.clients.discard(writer)
+            self.handlers.discard(asyncio.current_task())
 
-async def main():
+async def supervise(gate,reader,restart):
+    # The worker owns the pinned listener. Never carry live streams across a crash.
+    child=None
+    session=[]
+    attempts=0
+    while True:
+        try:
+            line=await reader.readline()
+        except (BrokenPipeError,ConnectionResetError):
+            line=b''
+        if not line:
+            gate.online=False
+            tasks=list(gate.handlers)+list(gate.pending.values())
+            for task in tasks: task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+            if not gate.auth or not restart or attempts>=3: return
+            if child and child.returncode is None:
+                try: await asyncio.wait_for(child.wait(),2)
+                except asyncio.TimeoutError: return
+            await asyncio.sleep(2**attempts)
+            attempts+=1
+            child=await asyncio.create_subprocess_exec(*restart,stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+            reader=child.stdout
+            def emit(msg):
+                child.stdin.write(json.dumps(msg).encode()+b'\n')
+            gate.emit=emit
+            emit(dict(event='recover',denies=session))
+            try:
+                if await asyncio.wait_for(reader.readline(),15)!=b'resume\n': return
+            except asyncio.TimeoutError: return
+            gate.online=True
+            emit(dict(event='armed'))
+            continue
+        msg=json.loads(line)
+        if msg.get('stop'): return
+        if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
+            gate.auth=transparent_ask.credentials(msg['paths'],msg['token'])
+            gate.datagrams=ask_datagram.credentials(msg['paths'],msg['token'])
+            gate.emit(dict(event='armed'))
+        else:
+            if 'denies' in msg: session=msg['denies']
+            gate.answer(msg)
+
+async def main(restart=None):
     def emit(msg):
-        print(json.dumps(msg),flush=True)
+        try: print(json.dumps(msg),flush=True)
+        except BrokenPipeError: pass
     gate=Gate(emit)
     if '--transparent' in sys.argv:
         context,pin=transparent_ask.identity()
@@ -192,19 +254,11 @@ async def main():
     reader=asyncio.StreamReader()
     await asyncio.get_running_loop().connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),sys.stdin)
     async with server:
-        while True:
-            line=await reader.readline()
-            if not line:
-                server.close()
-                for connection in tuple(gate.clients): connection.close()
-                for pending in tuple(gate.pending.values()): pending.cancel()
-                return
-            msg=json.loads(line)
-            if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
-                gate.auth=transparent_ask.credentials(msg['paths'],msg['token'])
-                emit(dict(event='armed'))
-            else:
-                gate.answer(msg)
+        await supervise(gate,reader,restart)
 
 if __name__=='__main__':
-    asyncio.run(main())
+    app=Path(__file__).resolve().parents[1]/'MacOS'/'GOST2GO'
+    restart=None
+    if '--transparent' in sys.argv and os.getuid()!=0 and engine.identity(os.getppid())==str(app):
+        restart=[str(app),'--resume-ask']
+    asyncio.run(main(restart))

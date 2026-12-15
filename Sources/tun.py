@@ -97,6 +97,15 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
                 username=user,password=token,tls=dict(enabled=True,server_name='localhost',
                 certificate_public_key_sha256=[pin])))
             rules.append(dict(process_path=[path],network='tcp',action='route',outbound=tag))
+            udp=dict(process_path=[path],network='udp')
+            rules.append(dict(**udp,action='sniff',sniffer=['quic'],timeout='300ms'))
+            for net in ('QUIC','UDP'):
+                channel=tag+'-'+net.lower()
+                config['outbounds'].append(dict(type='trojan',tag=channel,server='127.0.0.1',
+                    server_port=int(port),password=hashlib.sha256((token+':'+net+':'+path).encode()).hexdigest(),
+                    tls=dict(enabled=True,server_name='localhost',certificate_public_key_sha256=[pin])))
+                selector=dict(udp,protocol=['quic']) if net=='QUIC' else udp
+                rules.append(dict(**selector,action='route',outbound=channel))
             rules.append(dict(process_path=[path],action='reject'))
         elif action=='REJECT':
             rules.append(dict(process_path=[path],action='reject'))

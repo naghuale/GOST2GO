@@ -22,8 +22,8 @@ def credentials(paths,token):
     return {base64.b64encode((hashlib.sha256(path.encode()).hexdigest()+':'+token).encode()):path
             for path in paths}
 
-async def connect(reader,auth,normalize):
-    header=await reader.readuntil(b'\r\n\r\n')
+async def connect(reader,auth,normalize,first=b""):
+    header=first+await reader.readuntil(b'\r\n\r\n')
     lines=header.split(b'\r\n')
     method,authority,version=lines[0].split()
     if method!=b'CONNECT' or version!=b'HTTP/1.1':

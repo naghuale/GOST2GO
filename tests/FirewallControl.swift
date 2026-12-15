@@ -1,49 +1,65 @@
 import Foundation
 import Darwin
 
-// Disposable parent of the real ASK worker. SIGKILL closes its command pipe.
+// Same control protocol on launch and after the Python listener recovers its parent.
 @main struct FirewallControl {
     static func main() throws {
         let args=CommandLine.arguments
         let child=Process(), input=Pipe(), events=Pipe()
-        child.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
-        child.arguments=["-IBu",args[1],"worker","--transparent"]
-        child.standardInput=input
-        child.standardOutput=events
-        try child.run()
+        let resumed=args.last=="--resume-ask"
+        if !resumed {
+            child.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+            child.arguments=["-IBu",args[1],"worker","--transparent"]
+            child.standardInput=input
+            child.standardOutput=events
+            try child.run()
+        }
+        let source=resumed ? FileHandle.standardInput : events.fileHandleForReading
+        let sink=resumed ? FileHandle.standardOutput : input.fileHandleForWriting
         func reply(_ data:Data) throws {
-            try input.fileHandleForWriting.write(contentsOf:data+Data([10]))
+            try sink.write(contentsOf:data+Data([10]))
+        }
+        func report(_ value:String) throws {
+            if resumed {
+                let file=try FileHandle(forWritingTo:URL(fileURLWithPath:args[4]))
+                try file.seekToEnd()
+                try file.write(contentsOf:Data((value+"\n").utf8))
+                try file.close()
+            } else { print(value); fflush(stdout) }
         }
         var buffer=Data()
         while true {
-            let bytes=events.fileHandleForReading.availableData
-            if bytes.isEmpty { exit(3) }
+            let bytes=source.availableData
+            if bytes.isEmpty { return }
             buffer.append(bytes)
             while let end=buffer.firstIndex(of:10) {
                 let line=Data(buffer[..<end])
                 buffer.removeSubrange(...end)
                 let msg=try JSONSerialization.jsonObject(with:line) as! [String:Any]
                 switch msg["event"] as? String {
+                case "recover":
+                    guard resumed else { exit(6) }
+                    try reply(Data("resume".utf8))
                 case "ready":
-                    print("\(msg["port"]!) \(msg["pin"]!) \(child.processIdentifier)")
-                    fflush(stdout)
+                    try report("\(msg["port"]!) \(msg["pin"]!) \(child.processIdentifier)")
                     guard let config=readLine() else { return }
                     try reply(Data(config.utf8))
-                case "armed": print("armed")
+                case "armed": try report("armed")
                 case "ask":
                     let pid=(msg["pid"] as! NSNumber).int32Value
-                    let target=AskTarget(path:msg["path"] as! String,host:msg["host"] as! String,port:msg["port"] as! Int)
+                    let net=msg["network"] as! String
+                    let target=AskTarget(path:msg["path"] as! String,host:msg["host"] as! String,port:msg["port"] as! Int,datagram:net=="TCP" ? nil : net)
                     let identity=FirewallIdentity.read(pid:pid,path:target.path)
-                    guard pid==Int32(args[3]),identity != nil else { print("unverified PID \(pid)"); fflush(stdout); exit(4) }
-                    let result=AskPolicy.resolve(target,pin:identity?.pin,saved:[],temporary:[],silent:args[2]=="silent")
-                    print(result==true ? "automatic" : "manual")
-                    fflush(stdout)
-                    if target.port==9443 { continue } // Simulate a controller stalled before reply.
-                    let answer=result ?? (target.port==443)
-                    try reply(JSONSerialization.data(withJSONObject:["id":msg["id"]!,"allow":answer]))
+                    guard (pid==Int32(args[3]) && identity != nil) || (pid==0 && net != "TCP") else { exit(4) }
+                    let deny=target.port==8124 || target.port==8444
+                    let saved=deny ? [AskRule(target:target,allow:false)] : []
+                    let result=AskPolicy.resolve(target,pin:identity?.pin,saved:saved,temporary:[],silent:args[2]=="silent")
+                    try report(net+" "+(result==nil ? "manual" : (result==true ? "automatic" : "deny")))
+                    if target.port==9443 { continue }
+                    if result==nil { usleep(220000) }
+                    try reply(JSONSerialization.data(withJSONObject:["id":msg["id"]!,"allow":result ?? true]))
                 default:break
                 }
-                fflush(stdout)
             }
         }
     }
