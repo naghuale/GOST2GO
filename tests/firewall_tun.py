@@ -125,6 +125,7 @@ def run(mode,x):
     with patch.object(tun,'guard_rules',return_value=scoped): tun.arm_guard(name,'1.1.1.1','443')
     sb=start('sing-box',cfg)
     wait(lambda:all(tun.route_to(ip).get('interface')==name for ip in ips))
+    time.sleep(3)
     print(mode,'TUN and PF ready')
     datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
     datagram(ips[1],443,True,mode=='PROXY')

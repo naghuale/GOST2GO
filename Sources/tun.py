@@ -65,6 +65,7 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
     apps=json.loads(raw)
     if not isinstance(apps,dict) or len(apps)>32:
         raise ValueError('Invalid application rules')
+    if apps: config['route']['find_process']=True
     rules=config['route']['rules']
     token=None
     if 'ASK' in apps.values():
