@@ -7,6 +7,8 @@ import Darwin
         let args=CommandLine.arguments
         let child=Process(), input=Pipe(), events=Pipe()
         let resumed=args.last=="--resume-ask"
+        let soak=ProcessInfo.processInfo.environment["LAB_SOAK"]=="1"
+        var recording=resumed
         if !resumed {
             child.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
             child.arguments=["-IBu",args[1],"worker","--transparent"]
@@ -20,7 +22,7 @@ import Darwin
             try sink.write(contentsOf:data+Data([10]))
         }
         func report(_ value:String) throws {
-            if resumed {
+            if recording {
                 let file=try FileHandle(forWritingTo:URL(fileURLWithPath:args[4]))
                 try file.seekToEnd()
                 try file.write(contentsOf:Data((value+"\n").utf8))
@@ -46,8 +48,9 @@ import Darwin
                     try reply(Data(config.utf8))
                 case "offline": try report("offline")
                 case "armed":
-                    if resumed { try report("handler "+String((msg["handler"] as! NSNumber).intValue)) }
-                    try report("armed")
+                    if soak { try report("armed"); recording=true }
+                    if recording { try report("handler "+String((msg["handler"] as! NSNumber).intValue)) }
+                    if !soak { try report("armed") }
                 case "ask":
                     let pid=(msg["pid"] as! NSNumber).int32Value
                     let net=msg["network"] as! String
@@ -59,7 +62,7 @@ import Darwin
                     let result=AskPolicy.resolve(target,pin:identity?.pin,saved:saved,temporary:[],silent:args[2]=="silent")
                     try report(net+" "+(result==nil ? "manual" : (result==true ? "automatic" : "deny")))
                     if target.port==9443 { continue }
-                    if result==nil { usleep(resumed ? 10000 : 220000) }
+                    if result==nil { usleep((resumed || soak) ? 10000 : 220000) }
                     try reply(JSONSerialization.data(withJSONObject:["id":msg["id"]!,"allow":result ?? true]))
                 default:break
                 }

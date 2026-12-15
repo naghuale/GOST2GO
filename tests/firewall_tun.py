@@ -10,13 +10,16 @@ import engine, tun
 if sys.argv[1:3]==['worker','--transparent']:
     import first_request
     # The disposable Xray uses a fixture config, not an installed profile.
-    first_request.proxycheck.managed_pid=lambda *_: int(os.environ['LAB_XRAY'])
+    pid=int(os.environ['LAB_XRAY'])
+    first_request.proxycheck.managed_pid=lambda *_: pid if (engine.identity(pid) or '').endswith('/xray') else None
     asyncio.run(first_request.main(json.loads(os.environ['LAB_RESTART'])))
     sys.exit()
 
 assert __debug__ and sys.platform=='darwin' and os.getuid()==0
 import resource
 count=int(sys.argv[4])
+fault=sys.argv[5] if len(sys.argv)>5 else None
+assert fault in (None,"watcher","xray")
 assert count in (216,500)
 soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
 if soft<4096: resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
@@ -24,7 +27,7 @@ base=Path(sys.argv[1])
 assert str(base).endswith('/_temp/gost-lab') and sys.argv[2]=='naghuale/GOST2GO' and sys.argv[3].isdigit()
 from aioquic.quic.configuration import QuicConfiguration
 from aioquic.quic.connection import QuicConnection
-from aioquic.quic.events import HandshakeCompleted
+from aioquic.quic.events import HandshakeCompleted,StreamDataReceived
 from aioquic.quic.packet import pull_quic_header
 from aioquic.buffer import Buffer
 ips=['192.0.2.42','2001:db8:1::42']
@@ -90,6 +93,9 @@ class UDP(socketserver.BaseRequestHandler):
             self.conns[self.client_address]=QuicConnection(configuration=servercfg,original_destination_connection_id=head.destination_cid)
         q=self.conns[self.client_address]
         q.receive_datagram(data,self.client_address,time.monotonic())
+        while event:=q.next_event():
+            if isinstance(event,StreamDataReceived):
+                q.send_stream_data(event.stream_id,event.data,end_stream=event.end_stream)
         for data,addr in q.datagrams_to_send(time.monotonic()): sock.sendto(data,addr)
 def datagram(ip,port,quic,allowed,probe=False):
     before=len(seen)
@@ -209,6 +215,152 @@ def soak(mode,log,watcher):
             end=0
             for s in flows: s.close()
 
+class Session:
+    def __init__(self,ip,port):
+        self.sock=socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM)
+        self.sock.connect((ip,port))
+        self.peer=self.sock.getpeername()
+        self.q=QuicConnection(configuration=clientcfg)
+        self.q.connect(self.peer,time.monotonic())
+        self.handshakes=self.echoes=0
+        self.longest=0
+
+    def exchange(self,timeout):
+        started=time.monotonic()
+        marker=os.urandom(16)
+        self.q.send_stream_data(0,marker)
+        received=b''
+        while time.monotonic()<started+timeout:
+            for data,_ in self.q.datagrams_to_send(time.monotonic()):
+                self.sock.send(data)
+            due=min(self.q.get_timer() or started+timeout,started+timeout)
+            self.sock.settimeout(max(.001,due-time.monotonic()))
+            try:
+                data=self.sock.recv(65535)
+            except socket.timeout:
+                timer=self.q.get_timer()
+                if timer is not None and timer<=time.monotonic():
+                    self.q.handle_timer(time.monotonic())
+                continue
+            self.q.receive_datagram(data,self.peer,time.monotonic())
+            while event:=self.q.next_event():
+                if isinstance(event,HandshakeCompleted): self.handshakes+=1
+                if isinstance(event,StreamDataReceived):
+                    assert event.stream_id==0
+                    received+=event.data
+            assert marker.startswith(received)
+            if marker==received:
+                assert self.handshakes==1
+                self.echoes+=1
+                self.longest=max(self.longest,time.monotonic()-started)
+                return True
+        return False
+
+def measure(pids,samples):
+    rows=subprocess.check_output(['/bin/ps','-axo','pid=,%cpu=,rss='],text=True,env={**os.environ,'LC_ALL':'C'})
+    data={int(pid):(float(cpu),int(rss)/1024) for pid,cpu,rss in map(str.split,rows.splitlines())}
+    current={name:data[pid] for name,pid in pids.items()}
+    current['sum']=tuple(map(sum,zip(*current.values())))
+    samples.append(current)
+
+def check_tcp_after(flows):
+    import selectors
+    closed_count=0
+    with selectors.DefaultSelector() as sel:
+        for s in flows:
+            s.setblocking(False)
+            try: s.sendall(b'post')
+            except (ConnectionResetError,BrokenPipeError,ConnectionAbortedError):
+                closed_count+=1
+                continue
+            sel.register(s,selectors.EVENT_READ)
+        deadline=time.monotonic()+3
+        while sel.get_map() and time.monotonic()<deadline:
+            for key,_ in sel.select(max(0,deadline-time.monotonic())):
+                assert closed(key.fileobj),'unexpected TCP data after failure'
+                sel.unregister(key.fileobj)
+                closed_count+=1
+    print('TCP closed',closed_count,'unanswered',len(flows)-closed_count)
+
+def failure_soak(mode,log,worker,control,x,sb):
+    def open_flow(i):
+        s=tcp(ips[i%2],443)
+        assert s.recv(4)==b'ping'
+        return s
+    def continuous(session):
+        while time.monotonic()<end:
+            assert session.exchange(4),'lost QUIC echo'
+            time.sleep(.1)
+    def pulses():
+        rounds=0
+        while time.monotonic()<end:
+            payload=rounds.to_bytes(4,'big')
+            for s in flows: s.sendall(payload)
+            for s in flows: assert s.recv(4,socket.MSG_WAITALL)==payload
+            rounds+=1
+            time.sleep(.25)
+        return rounds
+    handler=int(next(line.split()[1] for line in log.read_text().splitlines() if line.startswith('handler ')))
+    pids=dict(watcher=int(worker),handler=handler,controller=control.pid,xray=x.pid,tun=sb.pid)
+    samples=[]
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        flows=list(pool.map(open_flow,range(count)))
+        print(mode,fault,'established TCP',len(flows))
+        sessions=[Session(ips[0],8443),Session(ips[1],443)]
+        try:
+            for q in sessions: assert q.exchange(5)
+            end=time.monotonic()+120
+            jobs=[pool.submit(continuous,q) for q in sessions]
+            tcp_job=pool.submit(pulses)
+            while time.monotonic()<end:
+                measure(pids,samples)
+                time.sleep(min(2,max(0,end-time.monotonic())))
+            rounds=tcp_job.result()
+            for job in jobs: job.result()
+            print(mode,fault,'120s TCP rounds',rounds,'samples',len(samples))
+            assert rounds>=50 and len(samples)>=45
+            for key in samples[0]:
+                cpu,rss=zip(*(s[key] for s in samples))
+                print('METRIC',mode,fault,key,'CPU avg/max RSS MiB avg/max',
+                      *(round(v,2) for v in (sum(cpu)/len(cpu),max(cpu),sum(rss)/len(rss),max(rss))))
+            for q in sessions:
+                assert q.exchange(3) and q.echoes>=500
+                print('QUIC session',mode,fault,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,'max ms',round(1000*q.longest))
+            decisions=log.read_text().splitlines()
+            kind='manual' if mode=='manual' else 'automatic'
+            assert decisions.count('TCP '+kind)==count and decisions.count('QUIC '+kind)==2
+            tun.inspect_guard()
+            if fault=='watcher':
+                cmd=subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
+                assert cmd.strip().endswith('firewall_tun.py worker --transparent')
+                os.kill(int(worker),9)
+                control.wait(timeout=5)
+            else:
+                kill(x)
+            print(mode,fault,'SIGKILL')
+            before=len(seen)
+            check_tcp_after(flows)
+            for q in sessions:
+                try: assert not q.exchange(1)
+                except (ConnectionRefusedError,ConnectionResetError,BrokenPipeError): pass
+            for ip in ips:
+                with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET) as s:
+                    s.settimeout(1)
+                    try:
+                        s.connect((ip,443))
+                        s.sendall(b'post')
+                        assert closed(s)
+                    except (socket.timeout,ConnectionRefusedError,ConnectionResetError,BrokenPipeError): pass
+                datagram(ip,8123,False,False)
+                datagram(ip,443,True,False)
+            tun.inspect_guard()
+            print(mode,fault,'post-crash receiver delta',len(seen)-before)
+            assert len(seen)==before
+        finally:
+            end=0
+            for s in flows: s.close()
+            for q in sessions: q.sock.close()
+
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
     cfg['log']['level']='debug' if mode=='NO-QUIC' else 'warn'
@@ -221,7 +373,7 @@ def run(mode,x):
         log.write_text('')
         args=[str(base/'controller'),str(Path(__file__).resolve()),mode,str(os.getpid()),str(log)]
         control=launch(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
-            env={**os.environ,'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
+            env={**os.environ,'LAB_SOAK':str(int(bool(fault))),'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
         port,pin,worker=read(control).split()
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
     else:
@@ -276,43 +428,51 @@ def run(mode,x):
         control.stdin.write(json.dumps(dict(paths=[path],token=token))+'\n')
         control.stdin.flush()
         assert read(control)=='armed'
-        decision='automatic' if mode=='silent' else 'manual'
-        for ip,num,is_quic,allow in [(ips[0],8124,False,False),(ips[1],8444,True,False),
-                                     (ips[0],8123,False,True),(ips[1],443,True,True),(ips[0],8443,True,True)]:
-            datagram(ip,num,is_quic,allow)
-            event=read(control)
-            print('ASK',event)
-            assert event==('QUIC' if is_quic else 'UDP')+' '+(decision if allow else 'deny')
-        with concurrent.futures.ThreadPoolExecutor(2) as pool:
-            opening=pool.submit(tcp,ips[0],443)
-            assert read(control)=='TCP '+decision
-            active=opening.result()
-            assert active.recv(4)==b'ping'
-            before=len(seen)
-            pending=pool.submit(tcp,ips[1],9443)
-            assert read(control)=='TCP '+decision
-            killed=time.monotonic()
-            kill(control)
-            gap=probes(killed,.48)
-            assert gap and len(seen)==before and not log.read_text()
-            print(mode,'outage probe rounds',len(gap),'receiver delta',len(seen)-before)
-            try: assert closed(pending.result())
-            except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
-            assert closed(active)
-            active.close()
-            assert len(seen)==before
-            tun.inspect_guard()
-            wait(lambda:'armed' in log.read_text())
-            print(mode,'SIGKILL recovered ms',round((time.monotonic()-killed)*1000))
-            with tcp(ips[0],443) as fresh: assert fresh.recv(4)==b'ping'
-            datagram(ips[0],8123,False,True)
-            datagram(ips[1],443,True,True)
-            datagram(ips[0],8124,False,False)
-            assert log.read_text().splitlines()[1:]==['armed','TCP '+decision,'UDP '+decision,'QUIC '+decision,'UDP deny']
-        soak(mode,log,worker)
-        # Only the disposable worker, still holding its original pinned listener.
-        assert 'firewall_tun.py worker' in subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
-        os.kill(int(worker),15)
+        if fault:
+            wait(lambda:'handler ' in log.read_text())
+            failure_soak(mode,log,worker,control,x,sb)
+            if fault=='xray':
+                control.stdin.write('{"stop":true}\n')
+                control.stdin.flush()
+                control.wait(timeout=5)
+        else:
+            decision='automatic' if mode=='silent' else 'manual'
+            for ip,num,is_quic,allow in [(ips[0],8124,False,False),(ips[1],8444,True,False),
+                                         (ips[0],8123,False,True),(ips[1],443,True,True),(ips[0],8443,True,True)]:
+                datagram(ip,num,is_quic,allow)
+                event=read(control)
+                print('ASK',event)
+                assert event==('QUIC' if is_quic else 'UDP')+' '+(decision if allow else 'deny')
+            with concurrent.futures.ThreadPoolExecutor(2) as pool:
+                opening=pool.submit(tcp,ips[0],443)
+                assert read(control)=='TCP '+decision
+                active=opening.result()
+                assert active.recv(4)==b'ping'
+                before=len(seen)
+                pending=pool.submit(tcp,ips[1],9443)
+                assert read(control)=='TCP '+decision
+                killed=time.monotonic()
+                kill(control)
+                gap=probes(killed,.48)
+                assert gap and len(seen)==before and not log.read_text()
+                print(mode,'outage probe rounds',len(gap),'receiver delta',len(seen)-before)
+                try: assert closed(pending.result())
+                except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
+                assert closed(active)
+                active.close()
+                assert len(seen)==before
+                tun.inspect_guard()
+                wait(lambda:'armed' in log.read_text())
+                print(mode,'SIGKILL recovered ms',round((time.monotonic()-killed)*1000))
+                with tcp(ips[0],443) as fresh: assert fresh.recv(4)==b'ping'
+                datagram(ips[0],8123,False,True)
+                datagram(ips[1],443,True,True)
+                datagram(ips[0],8124,False,False)
+                assert log.read_text().splitlines()[1:]==['armed','TCP '+decision,'UDP '+decision,'QUIC '+decision,'UDP deny']
+            soak(mode,log,worker)
+            # Only the disposable worker, still holding its original pinned listener.
+            assert 'firewall_tun.py worker' in subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
+            os.kill(int(worker),15)
     else:
         datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
         datagram(ips[1],443,True,mode=='PROXY')
@@ -336,10 +496,16 @@ try:
     endpoint=echo_server()
     u=socketserver.UDPServer(endpoint,UDP)
     threading.Thread(target=u.serve_forever,daemon=True).start()
-    x=start('xray',dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
+    config=dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
         settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
-        settings=dict(redirect='127.0.0.1:'+str(endpoint[1])))]))
-    for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
+        settings=dict(redirect='127.0.0.1:'+str(endpoint[1])))])
+    x=start('xray',config)
+    modes=('manual','silent') if fault else ('NO-QUIC','PROXY','TCP-ONLY','manual','silent')
+    for mode in modes:
+        if x.poll() is not None:
+            assert fault=='xray'
+            x=start('xray',config)
+        run(mode,x)
 finally:
     for child in reversed(children):kill(child)
     tun.release_guard()

@@ -1,4 +1,4 @@
-name: Firewall 2.3 isolated macOS
+name: Firewall 2.4 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
@@ -32,7 +32,7 @@ jobs:
       - name: Two-address PF and TUN
         if: runner.environment == 'github-hosted'
         run: |
-          for connections in 216 500; do
-            echo "Testing $connections concurrent connections"
-            sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$connections"
+          for fault in watcher xray; do
+            echo "Testing 500 concurrent connections, $fault failure"
+            sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" 500 "$fault"
           done
