@@ -44,7 +44,10 @@ import Darwin
                     try report("\(msg["port"]!) \(msg["pin"]!) \(child.processIdentifier)")
                     guard let config=readLine() else { return }
                     try reply(Data(config.utf8))
-                case "armed": try report("armed")
+                case "offline": try report("offline")
+                case "armed":
+                    if resumed { try report("handler "+String((msg["handler"] as! NSNumber).intValue)) }
+                    try report("armed")
                 case "ask":
                     let pid=(msg["pid"] as! NSNumber).int32Value
                     let net=msg["network"] as! String

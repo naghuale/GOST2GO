@@ -194,67 +194,38 @@ class Gate:
             self.clients.discard(writer)
             self.handlers.discard(asyncio.current_task())
 
-async def supervise(gate,reader,restart):
-    # The worker owns the pinned listener. Never carry live streams across a crash.
-    child=None
-    session=[]
-    attempts=0
-    while True:
-        try:
-            line=await reader.readline()
-        except (BrokenPipeError,ConnectionResetError):
-            line=b''
-        if not line:
-            gate.online=False
-            tasks=list(gate.handlers)+list(gate.pending.values())
-            for task in tasks: task.cancel()
-            await asyncio.gather(*tasks,return_exceptions=True)
-            if not gate.auth or not restart or attempts>=3: return
-            if child and child.returncode is None:
-                try: await asyncio.wait_for(child.wait(),2)
-                except asyncio.TimeoutError: return
-            await asyncio.sleep(2**attempts)
-            attempts+=1
-            child=await asyncio.create_subprocess_exec(*restart,stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
-            reader=child.stdout
-            def emit(msg):
-                child.stdin.write(json.dumps(msg).encode()+b'\n')
-            gate.emit=emit
-            emit(dict(event='recover',denies=session))
-            try:
-                if await asyncio.wait_for(reader.readline(),15)!=b'resume\n': return
-            except asyncio.TimeoutError: return
-            gate.online=True
-            emit(dict(event='armed'))
-            continue
-        msg=json.loads(line)
-        if msg.get('stop'): return
-        if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
-            gate.auth=transparent_ask.credentials(msg['paths'],msg['token'])
-            gate.datagrams=ask_datagram.credentials(msg['paths'],msg['token'])
-            gate.emit(dict(event='armed'))
-        else:
-            if 'denies' in msg: session=msg['denies']
-            gate.answer(msg)
-
 async def main(restart=None):
     def emit(msg):
         try: print(json.dumps(msg),flush=True)
         except BrokenPipeError: pass
+    reader=asyncio.StreamReader(limit=1024*1024)
+    await asyncio.get_running_loop().connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),sys.stdin)
     gate=Gate(emit)
     if '--transparent' in sys.argv:
-        context,pin=transparent_ask.identity()
-        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),HOST,0,ssl=context,
-                                          ssl_handshake_timeout=4,limit=16384)
-        emit(dict(event='ready',port=server.sockets[0].getsockname()[1],pin=pin))
+        if '--handler' not in sys.argv:
+            import ask_watch
+            return await ask_watch.run(reader,emit,restart)
+        params=json.loads(await reader.readline())
+        context=transparent_ask.load(params['material'])
+        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),HOST,params['port'],
+                                         ssl=context,ssl_handshake_timeout=4,limit=16384,reuse_address=True)
+        emit(dict(port=server.sockets[0].getsockname()[1]))
     else:
         server=await asyncio.start_server(gate.handle,HOST,PORT)
         emit(dict(event='ready'))
-    reader=asyncio.StreamReader()
-    await asyncio.get_running_loop().connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),sys.stdin)
     async with server:
-        await supervise(gate,reader,restart)
+        while line:=await reader.readline():
+            msg=json.loads(line)
+            if msg.get('stop'): break
+            if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
+                gate.auth=transparent_ask.credentials(msg['paths'],msg['token'])
+                gate.datagrams=ask_datagram.credentials(msg['paths'],msg['token'])
+                emit(dict(event='armed'))
+            else: gate.answer(msg)
+        gate.online=False
+        tasks=list(gate.handlers)+list(gate.pending.values())
+        for task in tasks: task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
 
 if __name__=='__main__':
     app=Path(__file__).resolve().parents[1]/'MacOS'/'GOST2GO'

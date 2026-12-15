@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct FirewallEvent:Identifiable {
-    enum Reason {
-        case capacity,manual,automatic,matched,blocked,expired,identity
+    enum Reason:String {
+        case interrupted,capacity,manual,automatic,matched,blocked,expired,identity
         func text(_ ru:Bool)->String {
             switch self {
+            case .interrupted:return ru ? "Обработчик остановлен":"Handler stopped"
             case .capacity:return ru ? "Очередь заполнена":"Queue full"
             case .manual:return ru ? "Ответ пользователя":"User decision"
             case .automatic:return ru ? "Тихий режим":"Silent mode"
@@ -16,7 +17,7 @@ struct FirewallEvent:Identifiable {
         }
     }
     let id=UUID()
-    let time=Date()
+    var time=Date()
     let request:AskRequest
     let allow,silent,tun:Bool
     let reason:Reason
@@ -35,7 +36,7 @@ struct FirewallJournal:View {
                 Text(verbatim:request.target.name).font(.headline).lineLimit(1).help(request.target.path)
                 Text(verbatim:request.pid>0 ? "PID "+String(request.pid) : "PID —").foregroundStyle(NexusTheme.muted)
                 Spacer()
-                Text(event.time,style:.time).monospacedDigit()
+                Text(event.time,format:.dateTime.day().month().hour().minute().second()).monospacedDigit()
                 Text(event.allow ? (ru ? "Разрешено":"Allow") : (ru ? "Отказ":"Deny")).foregroundStyle(color)
             }
             Text(verbatim:request.target.network+" → "+request.target.address).font(NexusTheme.metric).foregroundStyle(NexusTheme.accent).textSelection(.enabled)
@@ -47,19 +48,22 @@ struct FirewallJournal:View {
             }.font(.caption).foregroundStyle(NexusTheme.muted)
         }.padding(10).nexusPanel()
     }
-    private var entries:[FirewallEvent] { gate.journal.filter { !gate.blockedOnly || !$0.allow } }
+    private var entries:[FirewallEvent] { gate.blockedOnly ? gate.blocks : gate.journal }
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
             HStack {
                 Label(ru ? "Решения ASK":"ASK decisions",systemImage:"list.bullet.rectangle")
                     .font(.title2.bold()).foregroundStyle(NexusTheme.accent)
                 Spacer()
-                Button(ru ? "Очистить":"Clear") { gate.clearJournal() }.disabled(gate.journal.isEmpty)
+                Button(ru ? "Очистить всё":"Clear all") { gate.clearJournal() }.disabled(gate.journal.isEmpty && gate.blocks.isEmpty && !gate.storageError)
                 Button(ru ? "Закрыть":"Close") { gate.journalVisible=false }.keyboardShortcut(.cancelAction)
             }
             Toggle(ru ? "Только блокировки":"Blocked only",isOn:$gate.blockedOnly).toggleStyle(.switch)
-            Text(ru ? "В памяти хранятся 128 последних решений ASK для TCP, UDP и QUIC." : "The last 128 TCP, UDP and QUIC ASK decisions are held in memory.")
+            Text(ru ? "Последние 128 блокировок ASK сохраняются на этом Mac. Разрешения хранятся в памяти." : "The last 128 ASK blocks are saved on this Mac. Allows stay in memory.")
                 .font(.caption).foregroundStyle(NexusTheme.muted)
+            if gate.storageError {
+                Text(ru ? "Журнал на диске недоступен. Новые записи только в памяти." : "Disk history unavailable. New entries are in memory only.").foregroundStyle(NexusTheme.warning)
+            }
             ScrollView {
                 LazyVStack(spacing:8) {
                     if entries.isEmpty { Text(ru ? "Нет решений":"No decisions yet").padding() }

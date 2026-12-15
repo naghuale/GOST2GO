@@ -3,8 +3,20 @@ import asyncio, base64, hashlib, ipaddress, re, secrets, ssl, subprocess, tempfi
 from pathlib import Path
 
 def identity():
+    files,pin=material()
+    return load(files),pin
+
+def load(files):
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version=ssl.TLSVersion.TLSv1_2
+    with tempfile.TemporaryDirectory() as tmp:
+        cert,key=Path(tmp)/'cert.pem',Path(tmp)/'key.pem'
+        cert.write_text(files[0])
+        key.write_text(files[1])
+        context.load_cert_chain(str(cert),str(key))
+    return context
+
+def material():
     with tempfile.TemporaryDirectory() as tmp:
         def run(*args,data=None):
             return subprocess.run(['/usr/bin/openssl',*args],cwd=tmp,input=data,capture_output=True,
@@ -13,8 +25,8 @@ def identity():
             '-keyout','key.pem','-out','cert.pem')
         public=run('x509','-in','cert.pem','-pubkey','-noout')
         der=run('pkey','-pubin','-outform','DER',data=public)
-        context.load_cert_chain(str(Path(tmp)/'cert.pem'),str(Path(tmp)/'key.pem'))
-    return context,base64.b64encode(hashlib.sha256(der).digest()).decode()
+        files=[(Path(tmp)/name).read_text() for name in ('cert.pem','key.pem')]
+    return files,base64.b64encode(hashlib.sha256(der).digest()).decode()
 
 def credentials(paths,token):
     if not re.fullmatch('[a-f0-9]{64}',token) or not 1<=len(paths)<=32:

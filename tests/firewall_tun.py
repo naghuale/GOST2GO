@@ -7,7 +7,7 @@ src=Path(__file__).resolve().parents[1]/'Sources'
 sys.path.insert(0,str(src))
 import engine, tun
 
-if sys.argv[1:]==['worker','--transparent']:
+if sys.argv[1:3]==['worker','--transparent']:
     import first_request
     # The disposable Xray uses a fixture config, not an installed profile.
     first_request.proxycheck.managed_pid=lambda *_: int(os.environ['LAB_XRAY'])
@@ -100,7 +100,7 @@ def datagram(ip,port,quic,allowed,probe=False):
             pass
     delta=seen[before:]
     hits=delta.count('quic' if quic else marker)
-    print(ip,port,'QUIC' if quic else 'UDP',ok,'matched',hits,'other QUIC',0 if quic else delta.count('quic'))
+    if not probe: print(ip,port,'QUIC' if quic else 'UDP',ok,'matched',hits,'other QUIC',0 if quic else delta.count('quic'))
     assert not forbidden.intersection(seen), 'forbidden UDP payload reached receiver'
     if probe: return ok
     assert ok==allowed and (hits>0)==allowed
@@ -111,6 +111,64 @@ def tcp(ip,port):
 def closed(s):
     try: return s.recv(16)==b''
     except (ConnectionResetError,BrokenPipeError): return True
+def soak(mode,log,watcher):
+    # Long-lived TCP sockets reconnect explicitly after a handler death.
+    end=time.monotonic()+120
+    def pump():
+        hits=errors=0
+        while time.monotonic()<end:
+            try:
+                with tcp(ips[0],443) as s:
+                    while time.monotonic()<end:
+                        if s.recv(4)!=b'ping': raise ConnectionError()
+                        hits+=1
+                        time.sleep(.075)
+                        s.sendall(b'ping')
+            except OSError:
+                errors+=1
+                time.sleep(.2)
+        return hits,errors
+    def udp():
+        hits=errors=0
+        while time.monotonic()<end:
+            if datagram(ips[0],8123,False,True,probe=True): hits+=1
+            else: errors+=1
+            time.sleep(.45)
+        return hits,errors
+    def active():
+        return [int(line.split()[1]) for line in log.read_text().splitlines() if line.startswith('handler ')]
+    def verified(pid):
+        args=subprocess.check_output(['/bin/ps','-p',str(pid),'-o','ppid=,command='],text=True).split()
+        return args[0]==watcher and args[-3:]==['worker','--transparent','--handler']
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+        flows=[pool.submit(pump) for _ in range(4)]
+        packets=pool.submit(udp)
+        for offset in (25,70):
+            time.sleep(max(0,end-120+offset-time.monotonic()))
+            pid=active()[-1]
+            assert verified(pid)
+            tun.inspect_guard()
+            started=time.monotonic()
+            os.kill(pid,9)
+            # Refusals during interruption are expected. Never forward a blocked payload.
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as denied:
+                marker=b'datagram:outage:'+os.urandom(8)
+                forbidden.add(marker)
+                denied.sendto(marker,(ips[0],8124))
+            wait(lambda:active()[-1]!=pid)
+            assert verified(active()[-1])
+            with tcp(ips[0],443) as s: assert s.recv(4)==b'ping'
+            print(mode,'handler SIGKILL to TCP echo ms',round((time.monotonic()-started)*1000))
+            datagram(ips[0],8124,False,False)
+            datagram(ips[1],443,True,True)
+            tun.inspect_guard()
+        results=[f.result() for f in flows]
+        counts=packets.result()
+        print(mode,'120s TCP (echo, reconnects)',results,'UDP (echo, misses)',counts)
+        assert all(h>500 and e>=2 for h,e in results) and counts[0]>70
+        assert log.read_text().splitlines().count('offline')==2
+        assert log.read_text().splitlines().count('UDP deny')>=3
+
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
     cfg['log']['level']='debug' if mode=='NO-QUIC' else 'warn'
@@ -128,6 +186,7 @@ def run(mode,x):
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
     else:
         tun.application_rules(cfg,json.dumps({path:mode}),'',True)
+    ready=tun.ProcessReady(cfg)
     scoped='block drop out quick on ! '+name+' proto { tcp udp } from any to { '+', '.join(ips)+' }\n'
     with patch.object(tun,'guard_rules',return_value=scoped): tun.arm_guard(name,'1.1.1.1','443')
     if ask:
@@ -169,6 +228,7 @@ def run(mode,x):
         print(mode,'first second rounds',sum(t<1 for t in offsets),'startup samples',len(offsets),'first ms',round(offsets[0]*1000),'receiver delta',len(seen)-before)
     else:
         sb=start('sing-box',cfg)
+    print(mode,'interface discovery ms after bootstrap check',ready.wait())
     wait(lambda:all(tun.route_to(ip).get('interface')==name for ip in ips))
     if ask:
         time.sleep(.45) # Drain the final pre-authorization sniff window.
@@ -208,20 +268,13 @@ def run(mode,x):
             datagram(ips[0],8123,False,True)
             datagram(ips[1],443,True,True)
             datagram(ips[0],8124,False,False)
-            assert log.read_text().splitlines()==['armed','TCP '+decision,'UDP '+decision,'QUIC '+decision,'UDP deny']
+            assert log.read_text().splitlines()[1:]==['armed','TCP '+decision,'UDP '+decision,'QUIC '+decision,'UDP deny']
+        soak(mode,log,worker)
         # Only the disposable worker, still holding its original pinned listener.
         assert 'firewall_tun.py worker' in subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
         os.kill(int(worker),15)
     else:
-        if mode=='NO-QUIC':
-            started=time.monotonic()
-            for attempt in range(1,9):
-                if attempt>1: time.sleep(.5)  # ICMP rejection may return immediately.
-                if datagram(ips[0],8123,False,True,probe=True): break
-            else: raise AssertionError('no UDP echo in NO-QUIC')
-            print('NO-QUIC UDP missed',attempt-1,'echo ms',round((time.monotonic()-started)*1000))
-        else:
-            datagram(ips[0],8123,False,mode=='PROXY')
+        datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
         datagram(ips[1],443,True,mode=='PROXY')
         if mode in ('NO-QUIC','PROXY'): datagram(ips[0],8443,True,mode=='PROXY')
     kill(sb)
@@ -246,7 +299,7 @@ try:
     x=start('xray',dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
         settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
         settings=dict(redirect='127.0.0.1:'+str(t.server_address[1])))]))
-    for mode in ('PROXY','manual','silent','TCP-ONLY','NO-QUIC'): run(mode,x)
+    for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
 finally:
     for child in reversed(children):kill(child)
     tun.release_guard()

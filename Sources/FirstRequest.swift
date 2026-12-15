@@ -27,9 +27,39 @@ struct AskRequest:Identifiable {
     @Published var journalVisible=false
     @Published var blockedOnly=false
     @Published private(set) var journal=[FirewallEvent]()
-    func clearJournal() { journal.removeAll() }
+    @Published private(set) var blocks=[FirewallEvent]()
+    @Published private(set) var storageError=false
+    private let history=FirewallHistory()
+    private func restoreBlocks() {
+        do {
+            blocks=try history.load().compactMap { row in
+                guard let reason=FirewallEvent.Reason(rawValue:row.reason) else { return nil }
+                let target=AskTarget(path:row.name,host:row.host,port:row.port,datagram:row.network=="TCP" ? nil : row.network)
+                let request=AskRequest(id:UUID().uuidString,target:target,pid:row.pid)
+                return FirewallEvent(time:row.time,request:request,allow:false,silent:row.silent,tun:row.tun,reason:reason)
+            }
+            journal=blocks
+        } catch { storageError=true }
+    }
+    func clearJournal() {
+        do { try history.clear(); storageError=false; journal=[]; blocks=[] }
+        catch { storageError=true }
+    }
     private func record(_ request:AskRequest,_ allow:Bool,_ reason:FirewallEvent.Reason) {
         journal.insert(.init(request:request,allow:allow,silent:silent,tun:transparent,reason:reason),at:0)
+        if !allow {
+            blocks.insert(journal[0],at:0)
+            if blocks.count>128 { blocks.removeLast() }
+            if !storageError {
+                do {
+                    try history.save(blocks.map { item in
+                        let t=item.request.target
+                        return FirewallHistory.Block(time:item.time,name:t.name,host:t.host,network:t.network,
+                            reason:item.reason.rawValue,port:t.port,pid:item.request.pid,silent:item.silent,tun:item.tun)
+                    })
+                } catch { storageError=true }
+            }
+        }
         if journal.count>128 { journal.removeLast(journal.count-128) }
     }
     @Published var silent=UserDefaults.standard.bool(forKey:"routing.ask.silent") {
@@ -61,6 +91,7 @@ struct AskRequest:Identifiable {
     }
     private var panel:NSPanel?
     init() {
+        restoreBlocks()
         if let raw=UserDefaults.standard.data(forKey:Self.key),
            let rules=try? JSONDecoder().decode([AskRule].self,from:raw) { saved=rules }
         termination=NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { [weak self] _ in
@@ -164,6 +195,16 @@ struct AskRequest:Identifiable {
     }
     private func receive(_ line:Data) {
         guard let msg=try? JSONDecoder().decode(Message.self,from:line) else { return }
+        if msg.event=="offline" {
+            ready=false
+            starting=true
+            checking.removeAll()
+            for item in waiting { record(item,false,.interrupted) }
+            waiting=[]
+            temporary.removeAll { $0.allow }
+            present()
+            return
+        }
         if msg.event=="recover",resumed,starting,let denies=msg.denies {
             temporary=denies.filter { !$0.allow }
             do { try input?.write(contentsOf:Data("resume\n".utf8)) }

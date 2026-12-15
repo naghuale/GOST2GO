@@ -59,6 +59,45 @@ def guarded_udp(config,port):
         if rule.get('outbound')=='xray': rule['outbound']='handoff'
     config['route']['final']='handoff'
 
+class ProcessReady:
+    """Check sing-box's view of the TUN addresses without a packet on the uplink."""
+    def __init__(self,config):
+        tun=config['inbounds'][0]
+        self.receiver=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        self.receiver.bind(('127.0.0.1',0))
+        self.receiver.settimeout(.12)
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as probe:
+            probe.bind(('127.0.0.1',0))
+            self.addr=probe.getsockname()
+        self.sender=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+        self.sender.bind(('127.0.0.1',0))
+        config['inbounds'].append(dict(type='direct',tag='ready',listen='127.0.0.1',
+            listen_port=self.addr[1],network='udp',override_address='127.0.0.1',
+            override_port=self.receiver.getsockname()[1]))
+        config['outbounds'].append(dict(type='direct',tag='ready-local',inet4_bind_address='127.0.0.1'))
+        addresses=[str(ipaddress.ip_interface(a).ip) for a in tun['address']]
+        conditions=[dict(interface_address={tun['interface_name']:[ip+('/128' if ':' in ip else '/32')]})
+                    for ip in addresses]
+        selector=dict(inbound=['ready'],source_port=self.sender.getsockname()[1],
+                      source_ip_cidr=['127.0.0.1/32'])
+        config['route']['rules'][:0]=[dict(type='logical',mode='and',rules=[selector]+conditions,
+            action='route',outbound='ready-local'),dict(inbound=['ready'],action='reject',method='drop')]
+
+    def wait(self):
+        started=time.monotonic()
+        try:
+            while time.monotonic()-started<6:
+                nonce=os.urandom(24)
+                self.sender.sendto(nonce,self.addr)
+                try: packet,peer=self.receiver.recvfrom(128)
+                except socket.timeout: continue
+                if packet==nonce and peer[0]=='127.0.0.1':
+                    return round((time.monotonic()-started)*1000)
+            raise RuntimeError('TUN process search not ready')
+        finally:
+            self.sender.close()
+            self.receiver.close()
+
 def application_rules(config, raw, uplink, guarded=False, bridge=None):
     if len(raw.encode())>24576:
         raise ValueError('Application rules too large')
@@ -380,6 +419,7 @@ def main():
             if action!='guard' or len(targets)!=2: raise ValueError('Expected guarded pair')
             guarded_udp(config,int(sys.argv[9]))
     name=config["inbounds"][0]["interface_name"]
+    readiness=ProcessReady(config) if full and config['route'].get('find_process') else None
     folder=Path(tempfile.mkdtemp(dir=BASE,prefix='session-'))
     exe=folder/'sing-box'
     cfg=folder/'tun.json'
@@ -406,7 +446,8 @@ def main():
             raise RuntimeError('TUN allocation changed. Retry.')
         result=launch('bootstrap','system',str(job))
         if result.returncode:raise RuntimeError(result.stderr)
-        time.sleep(2)
+        if readiness: readiness.wait()
+        else: time.sleep(2)
         if 'state = running' not in launch('print',JOB).stdout:
             raise RuntimeError((folder/'error.log').read_text()[-500:])
         if full:

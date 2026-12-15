@@ -1,19 +1,24 @@
-name: Firewall 2.1 isolated macOS
+name: Firewall 2.2 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
   crash:
     runs-on: macos-15
     if: github.repository == 'naghuale/GOST2GO'
-    timeout-minutes: 8
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Offline journal and restart budget
+        run: |
+          /usr/bin/python3 -IB tests/FirewallWatchLab.py
+          swiftc -parse-as-library Sources/FirewallHistory.swift tests/FirewallHistoryLab.swift -o "$RUNNER_TEMP/history"
+          "$RUNNER_TEMP/history"
       - name: Pinned fixtures
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
