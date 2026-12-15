@@ -1,4 +1,4 @@
-name: Firewall 2.2 isolated macOS
+name: Firewall 2.3 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
@@ -7,9 +7,13 @@ permissions:
   contents: read
 jobs:
   crash:
+    strategy:
+      fail-fast: false
+      matrix:
+        connections: [216, 500]
     runs-on: macos-15
     if: github.repository == 'naghuale/GOST2GO'
-    timeout-minutes: 10
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -31,4 +35,4 @@ jobs:
           swiftc -parse-as-library Sources/FirewallIdentity.swift Sources/AskPolicy.swift tests/FirewallControl.swift -o "$HOME/controller"
       - name: Two-address PF and TUN
         if: runner.environment == 'github-hosted'
-        run: sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+        run: sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "${{ matrix.connections }}"

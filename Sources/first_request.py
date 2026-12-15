@@ -124,7 +124,7 @@ class Gate:
             self.emit(dict(event='closed',id=token))
 
     async def handle(self,reader,writer,transparent=False):
-        if not self.online or len(self.clients)>=64:
+        if not self.online or len(self.clients)>=(640 if transparent else 64):
             writer.close()
             return
         self.clients.add(writer)
@@ -143,25 +143,22 @@ class Gate:
                     network='UDP'
                     path,network,host,port,dest,data=await asyncio.wait_for(
                         ask_datagram.handshake(reader,first,self.datagrams,normalize),5)
-                pid=await loop.run_in_executor(None,tun_owner,path,host,port,network)
+                if not await asyncio.wait_for(self.admission.authorize(path,host,port,network),TIMEOUT):
+                    return
             else:
                 host,port,packet=await asyncio.wait_for(request(reader,writer),5)
                 listener=writer.get_extra_info('sockname')[1]
                 peer=writer.get_extra_info('peername')[1]
                 pid,path=await loop.run_in_executor(None,owner,listener,peer)
-            # One user grant per datagram association, including concurrent flows.
-            key=(path,host,port,pid,network,None if network=='TCP' else id(writer))
-            if key not in self.pending:
-                if len(self.pending)>=12:
-                    self.emit(dict(event='blocked',path=path,host=host,port=port,pid=pid,network=network,id=secrets.token_hex(16)))
-                    return
-                self.pending[key]=asyncio.create_task(self.decide(key,pid))
-            if not await asyncio.shield(self.pending[key]) or reader.at_eof():
-                return
-            if transparent and pid and await loop.run_in_executor(None,tun_owner,path,host,port,network)!=pid:
-                return
-            if not transparent and await loop.run_in_executor(None,owner,listener,peer)!=(pid,path):
-                return
+                key=path,host,port,pid,network,None
+                if key not in self.pending:
+                    if len(self.pending)>=12:
+                        self.emit(dict(event='blocked',path=path,host=host,port=port,pid=pid,network=network,id=secrets.token_hex(16)))
+                        return
+                    self.pending[key]=asyncio.create_task(self.decide(key,pid))
+                if not await asyncio.shield(self.pending[key]): return
+                if await loop.run_in_executor(None,owner,listener,peer)!=(pid,path): return
+            if reader.at_eof() or not self.online: return
             if network!='TCP':
                 await ask_datagram.relay(self,reader,writer,dest,data,normalize)
                 return
@@ -202,26 +199,26 @@ async def main(restart=None):
     await asyncio.get_running_loop().connect_read_pipe(lambda:asyncio.StreamReaderProtocol(reader),sys.stdin)
     gate=Gate(emit)
     if '--transparent' in sys.argv:
-        if '--handler' not in sys.argv:
-            import ask_watch
-            return await ask_watch.run(reader,emit,restart)
-        params=json.loads(await reader.readline())
-        context=transparent_ask.load(params['material'])
-        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),HOST,params['port'],
-                                         ssl=context,ssl_handshake_timeout=4,limit=16384,reuse_address=True)
-        emit(dict(port=server.sockets[0].getsockname()[1]))
-    else:
-        server=await asyncio.start_server(gate.handle,HOST,PORT)
-        emit(dict(event='ready'))
+        import ask_watch, resource
+        if '--handler' in sys.argv:
+            return await ask_watch.handler(reader,gate,tun_owner)
+        soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft<4096 and (hard==resource.RLIM_INFINITY or hard>=4096):
+            resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
+        context,pin=await asyncio.get_running_loop().run_in_executor(None,transparent_ask.identity)
+        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),HOST,0,
+                                         ssl=context,ssl_handshake_timeout=4,limit=16384,backlog=128)
+        async with server:
+            try: await ask_watch.run(reader,gate,restart,server,pin)
+            finally: await ask_watch.close_flows(gate)
+        return
+    server=await asyncio.start_server(gate.handle,HOST,PORT)
+    emit(dict(event='ready'))
     async with server:
         while line:=await reader.readline():
             msg=json.loads(line)
             if msg.get('stop'): break
-            if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
-                gate.auth=transparent_ask.credentials(msg['paths'],msg['token'])
-                gate.datagrams=ask_datagram.credentials(msg['paths'],msg['token'])
-                emit(dict(event='armed'))
-            else: gate.answer(msg)
+            gate.answer(msg)
         gate.online=False
         tasks=list(gate.handlers)+list(gate.pending.values())
         for task in tasks: task.cancel()

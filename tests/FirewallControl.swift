@@ -59,7 +59,7 @@ import Darwin
                     let result=AskPolicy.resolve(target,pin:identity?.pin,saved:saved,temporary:[],silent:args[2]=="silent")
                     try report(net+" "+(result==nil ? "manual" : (result==true ? "automatic" : "deny")))
                     if target.port==9443 { continue }
-                    if result==nil { usleep(220000) }
+                    if result==nil { usleep(resumed ? 10000 : 220000) }
                     try reply(JSONSerialization.data(withJSONObject:["id":msg["id"]!,"allow":result ?? true]))
                 default:break
                 }

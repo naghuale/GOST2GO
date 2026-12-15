@@ -1,37 +1,108 @@
-"""Full TUN session owner. Secrets live in memory and travel only by private pipe."""
-import asyncio, json, os, sys
+"""Full TUN transport stays alive while its isolated admission worker restarts."""
+import asyncio, json, secrets, sys
 from pathlib import Path
-import transparent_ask
+import ask_datagram, transparent_ask
 
-async def run(commands,emit,restart):
-    material,pin=await asyncio.get_running_loop().run_in_executor(None,transparent_ask.material)
-    port=0
-    auth=None
+def write(pipe,msg):
+    pipe.write(json.dumps(msg).encode()+b'\n')
+
+class Admission:
+    def __init__(self):
+        self.ready=asyncio.Event()
+        self.pending={}
+        self.pipe=None
+
+    def attach(self,pipe):
+        self.pipe=pipe
+        self.ready.set()
+
+    def detach(self):
+        self.ready.clear()
+        self.pipe=None
+        for future in self.pending.values():
+            if not future.done(): future.set_result(None)
+
+    async def authorize(self,path,host,port,network):
+        while True:
+            await self.ready.wait()
+            pipe=self.pipe
+            if pipe is None: continue
+            key=secrets.token_hex(16)
+            result=asyncio.get_running_loop().create_future()
+            self.pending[key]=result
+            try:
+                write(pipe,dict(check=key,path=path,host=host,port=port,network=network))
+                answer=await result
+                if answer is not None: return answer
+            finally:
+                self.pending.pop(key,None)
+                if self.pipe is pipe: write(pipe,dict(cancel=key))
+
+    def resolve(self,msg):
+        item=self.pending.get(msg['result'])
+        if item and not item.done(): item.set_result(msg.get('allow') is True)
+
+async def handler(reader,gate,owner):
+    """Only the handler can request a user decision and validate its process."""
+    jobs={}
+    slots=asyncio.Semaphore(12)
+    async def check(msg):
+        key=msg['check']
+        args=tuple(msg[k] for k in ('path','host','port','network'))
+        allow=False
+        try:
+            async with slots:
+                loop=asyncio.get_running_loop()
+                pid=await loop.run_in_executor(None,owner,*args)
+                approved=await gate.decide((args[0],args[1],args[2],pid,args[3],key),pid)
+                if approved and (not pid or await loop.run_in_executor(None,owner,*args)==pid):
+                    allow=True
+        except Exception:
+            pass
+        finally:
+            jobs.pop(key,None)
+            gate.emit(dict(result=key,allow=allow))
+    gate.emit(dict(event='armed'))
+    while line:=await reader.readline():
+        msg=json.loads(line)
+        if 'check' in msg:
+            jobs[msg['check']]=asyncio.create_task(check(msg))
+        elif 'cancel' in msg:
+            job=jobs.get(msg['cancel'])
+            if job: job.cancel()
+        else: gate.answer(msg)
+    for job in list(jobs.values()): job.cancel()
+
+async def close_flows(gate):
+    gate.online=False
+    tasks=list(gate.handlers)
+    for task in tasks: task.cancel()
+    await asyncio.gather(*tasks,return_exceptions=True)
+
+async def run(commands,gate,restart,server,pin):
+    emit=gate.emit
+    broker=gate.admission=Admission()
     denies=[]
     controller=None
     retries=relaunches=0
+    gate.online=False
+    emit(dict(event='ready',port=server.sockets[0].getsockname()[1],pin=pin))
+    line=await commands.readline()
+    if not line: return
+    auth=json.loads(line)
+    if auth.get('stop'): return
+    gate.auth=transparent_ask.credentials(auth['paths'],auth['token'])
+    gate.datagrams=ask_datagram.credentials(auth['paths'],auth['token'])
     while True:
         proc=await asyncio.create_subprocess_exec(sys.executable,'-IBu',str(Path(sys.argv[0]).resolve()),
             *sys.argv[1:],'--handler',stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL)
-        def send(obj):
-            proc.stdin.write(json.dumps(obj).encode()+b'\n')
-        pending=set()
         lost=False
+        incoming=asyncio.create_task(commands.readline())
+        outgoing=asyncio.create_task(proc.stdout.readline())
         try:
-            send(dict(material=material,port=port))
-            hello=await asyncio.wait_for(proc.stdout.readline(),8)
-            if not hello: return
-            newport=json.loads(hello)['port']
-            if port and port!=newport: return
-            port=newport
-            if auth: send(auth)
-            else: emit(dict(event='ready',port=port,pin=pin))
-            incoming=asyncio.create_task(commands.readline())
-            outgoing=asyncio.create_task(proc.stdout.readline())
             while True:
-                pending={incoming,outgoing}
-                done,_=await asyncio.wait(pending,return_when=asyncio.FIRST_COMPLETED)
+                done,_=await asyncio.wait((incoming,outgoing),return_when=asyncio.FIRST_COMPLETED)
                 if incoming in done:
                     line=incoming.result()
                     if not line:
@@ -39,28 +110,33 @@ async def run(commands,emit,restart):
                         break
                     msg=json.loads(line)
                     if msg.get('stop'): return
-                    if 'paths' in msg and not auth: auth=msg
                     if 'denies' in msg: denies=msg['denies']
-                    send(msg)
+                    if 'id' in msg: write(proc.stdin,dict(id=msg['id'],allow=msg.get('allow') is True))
                     incoming=asyncio.create_task(commands.readline())
                 if outgoing in done:
                     line=outgoing.result()
-                    if not line:
-                        pending.add(incoming)
-                        break
+                    if not line: break
                     event=json.loads(line)
-                    if event.get('event')=='armed': event['handler']=proc.pid
-                    emit(event)
+                    if 'result' in event:
+                        broker.resolve(event)
+                    else:
+                        if event.get('event')=='armed':
+                            broker.attach(proc.stdin)
+                            gate.online=True
+                            event['handler']=proc.pid
+                        emit(event)
                     outgoing=asyncio.create_task(proc.stdout.readline())
         finally:
-            for task in pending: task.cancel()
-            await asyncio.gather(*pending,return_exceptions=True)
+            broker.detach()
+            incoming.cancel()
+            outgoing.cancel()
+            await asyncio.gather(incoming,outgoing,return_exceptions=True)
             if proc.returncode is None:
                 try: proc.kill()
                 except ProcessLookupError: pass
             await proc.wait()
-        if not auth: return
         if lost:
+            await close_flows(gate)
             if not restart or relaunches>=3: return
             if controller and controller.returncode is None:
                 try: await asyncio.wait_for(controller.wait(),2)
@@ -71,11 +147,12 @@ async def run(commands,emit,restart):
                 stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
             commands=controller.stdout
             def emit(msg):
-                controller.stdin.write(json.dumps(msg).encode()+b'\n')
+                write(controller.stdin,msg)
+            gate.emit=emit
             emit(dict(event='recover',denies=denies))
             if await asyncio.wait_for(commands.readline(),15)!=b'resume\n': return
         else:
             emit(dict(event='offline'))
             if retries>=3: return
-            await asyncio.sleep(.25*2**retries)
+            if retries: await asyncio.sleep(.1*2**(retries-1))
             retries+=1

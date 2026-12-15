@@ -15,6 +15,11 @@ if sys.argv[1:3]==['worker','--transparent']:
     sys.exit()
 
 assert __debug__ and sys.platform=='darwin' and os.getuid()==0
+import resource
+count=int(sys.argv[4])
+assert count in (216,500)
+soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
+if soft<4096: resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
 base=Path(sys.argv[1])
 assert str(base).endswith('/_temp/gost-lab') and sys.argv[2]=='naghuale/GOST2GO' and sys.argv[3].isdigit()
 from aioquic.quic.configuration import QuicConfiguration
@@ -30,6 +35,7 @@ children=[]
 path=engine.identity(os.getpid())
 assert path.startswith('/')
 seen=[]
+origins={}
 forbidden=set()
 def launch(args,**kw):
     p=subprocess.Popen(args,**kw)
@@ -55,16 +61,26 @@ def wait(check):
         if check(): return
         time.sleep(.1)
     raise AssertionError('state timeout')
-class TCP(socketserver.BaseRequestHandler):
-    def handle(self):
-        while data:=self.request.recv(4096):
-            seen.append('tcp')
-            self.request.sendall(data)
+def echo_server():
+    loop=asyncio.new_event_loop()
+    async def echo(r,w):
+        try:
+            while data:=await r.read(4096):
+                seen.append('tcp')
+                w.write(data)
+                await w.drain()
+        finally: w.close()
+    srv=loop.run_until_complete(asyncio.start_server(echo,'127.0.0.1',0,backlog=128))
+    threading.Thread(target=loop.run_forever,daemon=True).start()
+    return srv.sockets[0].getsockname()
+
 class UDP(socketserver.BaseRequestHandler):
     conns={}
     def handle(self):
         data,sock=self.request
         if data.startswith(b'datagram'):
+            if data.startswith(b'datagram:stream:'):
+                origins[data]=self.client_address
             seen.append(data)
             sock.sendto(data,self.client_address)
             return
@@ -112,62 +128,86 @@ def closed(s):
     try: return s.recv(16)==b''
     except (ConnectionResetError,BrokenPipeError): return True
 def soak(mode,log,watcher):
-    # Long-lived TCP sockets reconnect explicitly after a handler death.
-    end=time.monotonic()+120
-    def pump():
-        hits=errors=0
-        while time.monotonic()<end:
-            try:
-                with tcp(ips[0],443) as s:
-                    while time.monotonic()<end:
-                        if s.recv(4)!=b'ping': raise ConnectionError()
-                        hits+=1
-                        time.sleep(.075)
-                        s.sendall(b'ping')
-            except OSError:
-                errors+=1
-                time.sleep(.2)
-        return hits,errors
-    def udp():
-        hits=errors=0
-        while time.monotonic()<end:
-            if datagram(ips[0],8123,False,True,probe=True): hits+=1
-            else: errors+=1
-            time.sleep(.45)
-        return hits,errors
     def active():
         return [int(line.split()[1]) for line in log.read_text().splitlines() if line.startswith('handler ')]
     def verified(pid):
         args=subprocess.check_output(['/bin/ps','-p',str(pid),'-o','ppid=,command='],text=True).split()
         return args[0]==watcher and args[-3:]==['worker','--transparent','--handler']
-    with concurrent.futures.ThreadPoolExecutor(5) as pool:
-        flows=[pool.submit(pump) for _ in range(4)]
-        packets=pool.submit(udp)
-        for offset in (25,70):
-            time.sleep(max(0,end-120+offset-time.monotonic()))
-            pid=active()[-1]
-            assert verified(pid)
-            tun.inspect_guard()
-            started=time.monotonic()
-            os.kill(pid,9)
-            # Refusals during interruption are expected. Never forward a blocked payload.
-            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as denied:
-                marker=b'datagram:outage:'+os.urandom(8)
-                forbidden.add(marker)
-                denied.sendto(marker,(ips[0],8124))
-            wait(lambda:active()[-1]!=pid)
-            assert verified(active()[-1])
-            with tcp(ips[0],443) as s: assert s.recv(4)==b'ping'
-            print(mode,'handler SIGKILL to TCP echo ms',round((time.monotonic()-started)*1000))
-            datagram(ips[0],8124,False,False)
-            datagram(ips[1],443,True,True)
-            tun.inspect_guard()
-        results=[f.result() for f in flows]
-        counts=packets.result()
-        print(mode,'120s TCP (echo, reconnects)',results,'UDP (echo, misses)',counts)
-        assert all(h>500 and e>=2 for h,e in results) and counts[0]>70
-        assert log.read_text().splitlines().count('offline')==2
-        assert log.read_text().splitlines().count('UDP deny')>=3
+    def open_flow(i):
+        s=tcp(ips[i%2],443)
+        assert s.recv(4)==b'ping'
+        return s
+    def udp(slot):
+        prefix=b'datagram:stream:'+mode.encode()+bytes([slot])
+        af=socket.AF_INET6 if slot%2 else socket.AF_INET
+        with socket.socket(af,socket.SOCK_DGRAM) as sock:
+            sock.connect((ips[slot%2],8123))
+            sock.settimeout(3)
+            seq=0
+            peers=set()
+            misses=0
+            while time.monotonic()<end:
+                data=prefix+seq.to_bytes(4,'big')
+                seq+=1
+                sock.send(data)
+                try:
+                    if sock.recv(256)!=data: misses+=1
+                    else: peers.add(origins[data])
+                except OSError: misses+=1
+                time.sleep(.075)
+            return seq,misses,len(peers)
+    def tcp_rounds():
+        rounds=0
+        while time.monotonic()<end:
+            payload=rounds.to_bytes(4,'big')
+            for s in flows: s.sendall(payload)
+            for s in flows:
+                buf=b''
+                while len(buf)<4:
+                    part=s.recv(4-len(buf))
+                    assert part,'TCP connection closed'
+                    buf+=part
+                assert buf==payload
+            rounds+=1
+            time.sleep(.25)
+        return rounds
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        flows=list(pool.map(open_flow,range(count)))
+        print(mode,'established TCP',len(flows))
+        end=time.monotonic()+120
+        tcp_test=pool.submit(tcp_rounds)
+        streams=[pool.submit(udp,i) for i in range(4)]
+        try:
+            for offset in (25,70):
+                time.sleep(max(0,end-120+offset-time.monotonic()))
+                assert not tcp_test.done() and all(not job.done() for job in streams)
+                pid=active()[-1]
+                assert verified(pid)
+                tun.inspect_guard()
+                started=time.monotonic()
+                os.kill(pid,9)
+                fresh=pool.submit(datagram,ips[0],8123,False,True)
+                with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as denied:
+                    marker=b'datagram:outage:'+os.urandom(8)
+                    forbidden.add(marker)
+                    denied.sendto(marker,(ips[0],8124))
+                with tcp(ips[0],443) as s: assert s.recv(4)==b'ping'
+                elapsed=round((time.monotonic()-started)*1000)
+                fresh.result()
+                assert active()[-1]!=pid and verified(active()[-1])
+                print(mode,'handler SIGKILL to TCP echo ms',elapsed)
+                datagram(ips[0],8124,False,False)
+                datagram(ips[1],443,True,True)
+                tun.inspect_guard()
+            rounds=tcp_test.result()
+            results=[job.result() for job in streams]
+            print(mode,'120s TCP',len(flows),'rounds',rounds,'UDP (sent,misses,peers)',results)
+            assert rounds>=50 and all(n>=500 and lost==0 and peers==1 for n,lost,peers in results)
+            assert log.read_text().splitlines().count('offline')==2
+            assert log.read_text().splitlines().count('UDP deny')>=3
+        finally:
+            end=0
+            for s in flows: s.close()
 
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
@@ -293,12 +333,12 @@ try:
     servercfg.load_cert_chain(str(base/'cert'),str(base/'key'))
     clientcfg=QuicConfiguration(is_client=True,alpn_protocols=['fixture'],server_name='fixture.test')
     clientcfg.load_verify_locations(str(base/'cert'))
-    t=socketserver.ThreadingTCPServer(('127.0.0.1',0),TCP)
-    u=socketserver.UDPServer(t.server_address,UDP)
-    for service in (t,u):threading.Thread(target=service.serve_forever,daemon=True).start()
+    endpoint=echo_server()
+    u=socketserver.UDPServer(endpoint,UDP)
+    threading.Thread(target=u.serve_forever,daemon=True).start()
     x=start('xray',dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
         settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
-        settings=dict(redirect='127.0.0.1:'+str(t.server_address[1])))]))
+        settings=dict(redirect='127.0.0.1:'+str(endpoint[1])))]))
     for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
 finally:
     for child in reversed(children):kill(child)
