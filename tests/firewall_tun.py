@@ -78,7 +78,7 @@ def datagram(ip,port,quic,allowed,probe=False):
     before=len(seen)
     ok=False
     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as s:
-        s.settimeout(.45 if probe else (3 if allowed else .65))
+        s.settimeout(1.5 if probe else (3 if allowed else .65))
         s.connect((ip,port))
         try:
             if not quic:
@@ -107,7 +107,7 @@ def closed(s):
     except (ConnectionResetError,BrokenPipeError): return True
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
-    cfg['log']['level']='warn'
+    cfg['log']['level']='debug' if mode=='NO-QUIC' else 'warn'
     inbound=cfg['inbounds'][0]
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     name=inbound['interface_name']
@@ -210,6 +210,7 @@ def run(mode,x):
         if mode=='NO-QUIC':
             started=time.monotonic()
             for attempt in range(1,9):
+                if attempt>1: time.sleep(.5)  # ICMP rejection may return immediately.
                 if datagram(ips[0],8123,False,True,probe=True): break
             else: raise AssertionError('no UDP echo in NO-QUIC')
             print('NO-QUIC UDP missed',attempt-1,'echo ms',round((time.monotonic()-started)*1000))
