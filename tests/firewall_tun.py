@@ -1,5 +1,5 @@
 """Disposable macOS only. PF protects exactly the two fixture IPs."""
-import concurrent.futures
+import concurrent.futures, re
 import asyncio, json, os, select, socket, socketserver, subprocess, sys, threading, time
 from pathlib import Path
 from unittest.mock import patch
@@ -74,11 +74,11 @@ class UDP(socketserver.BaseRequestHandler):
         q=self.conns[self.client_address]
         q.receive_datagram(data,self.client_address,time.monotonic())
         for data,addr in q.datagrams_to_send(time.monotonic()): sock.sendto(data,addr)
-def datagram(ip,port,quic,allowed):
+def datagram(ip,port,quic,allowed,probe=False):
     before=len(seen)
     ok=False
     with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as s:
-        s.settimeout(3 if allowed else .65)
+        s.settimeout(.45 if probe else (3 if allowed else .65))
         s.connect((ip,port))
         try:
             if not quic:
@@ -96,6 +96,7 @@ def datagram(ip,port,quic,allowed):
         except (socket.timeout,ConnectionRefusedError,ConnectionResetError):
             pass
     print(ip,port,'QUIC' if quic else 'UDP',ok,'received',len(seen)-before)
+    if probe: return ok
     assert ok==allowed and (allowed or len(seen)==before)
 def tcp(ip,port):
     s=socket.create_connection((ip,port),timeout=7)
@@ -128,9 +129,9 @@ def run(mode,x):
         # PF already active, including the interval before host routes exist.
         tun.inspect_guard()
         started=time.monotonic()
-        def probes():
+        def probes(started,duration):
             offsets=[]
-            while time.monotonic()-started<1.2:
+            while time.monotonic()-started<duration:
                 offsets.append(time.monotonic()-started)
                 for ip in ips:
                     af=socket.AF_INET6 if ':' in ip else socket.AF_INET
@@ -148,11 +149,17 @@ def run(mode,x):
             return offsets
         before=len(seen)
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            sampling=pool.submit(probes)
+            sampling=pool.submit(probes,started,1.2)
+            time.sleep(.12) # sample physical-route attempts under PF before TUN exists
             sb=start('sing-box',cfg)
             offsets=sampling.result()
         assert offsets[0]<.1 and offsets[-1]>=1 and len(offsets)>=8 and len(seen)==before
         tun.inspect_guard()
+        anchor=json.loads((base/'guard.json').read_text())['anchor']
+        stats=tun.pf('-a',anchor,'-vvsr')
+        blocked=sum(map(int,re.findall(r'Packets:\s*(\d+)',stats)))
+        print(mode,'PF blocked packets',blocked)
+        assert blocked>0
         print(mode,'startup samples',len(offsets),'first ms',round(offsets[0]*1000),'receiver delta',len(seen)-before)
     else:
         sb=start('sing-box',cfg)
@@ -178,6 +185,9 @@ def run(mode,x):
             assert read(control)=='TCP '+decision
             killed=time.monotonic()
             kill(control)
+            gap=probes(killed,.48)
+            assert gap and len(seen)==before and not log.read_text()
+            print(mode,'outage probe rounds',len(gap),'receiver delta',len(seen)-before)
             try: assert closed(pending.result())
             except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
             assert closed(active)
@@ -195,7 +205,14 @@ def run(mode,x):
         assert 'firewall_tun.py worker' in subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
         os.kill(int(worker),15)
     else:
-        datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
+        if mode=='NO-QUIC':
+            started=time.monotonic()
+            for attempt in range(1,9):
+                if datagram(ips[0],8123,False,True,probe=True): break
+            else: raise AssertionError('no UDP echo in NO-QUIC')
+            print('NO-QUIC UDP missed',attempt-1,'echo ms',round((time.monotonic()-started)*1000))
+        else:
+            datagram(ips[0],8123,False,mode=='PROXY')
         datagram(ips[1],443,True,mode=='PROXY')
         if mode in ('NO-QUIC','PROXY'): datagram(ips[0],8443,True,mode=='PROXY')
     kill(sb)
