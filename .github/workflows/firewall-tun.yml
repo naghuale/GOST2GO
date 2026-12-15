@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   crash:
-    runs-on: macos-26
+    runs-on: macos-15
     if: github.repository == 'naghuale/GOST2GO'
     strategy:
       fail-fast: false
