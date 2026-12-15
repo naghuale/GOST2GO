@@ -30,8 +30,8 @@ async def run():
     listener=await asyncio.start_server(gate.handle,ask.HOST,0)
     proxy='127.0.0.1:'+str(listener.sockets[0].getsockname()[1])
     async with relay,listener:
-        for mode,expected in [('exact','allow'),('deny','deny'),('host','allow'),('port','allow'),
-                              ('process','allow'),('mismatch','ask'),('legacy','ask'),('changed','ask'),('timeout','ask')]:
+        for mode,expected in [('exact','allow'),('deny','deny'),('host','allow'),
+                              ('silent','allow'),('silent-deny','deny'),('silent-temp','deny'),('mismatch','ask'),('legacy','ask'),('changed','ask'),('timeout','ask')]:
             hits.clear()
             ask.TIMEOUT=3 if mode=='timeout' else 25
             client=await asyncio.create_subprocess_exec('/bin/zsh','-f','-c',

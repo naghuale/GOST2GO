@@ -23,6 +23,9 @@ struct AskRequest:Identifiable {
     }
     private static let key="routing.ask.decisions.v1"
     @Published var settings=false
+    @Published var silent=UserDefaults.standard.bool(forKey:"routing.ask.silent") {
+        didSet { UserDefaults.standard.set(silent,forKey:"routing.ask.silent") }
+    }
     @Published private(set) var ready=false
     @Published private(set) var starting=false
     @Published private(set) var failed=false
@@ -151,7 +154,7 @@ struct AskRequest:Identifiable {
             if pid>0 && identity==nil { self.send(id,false); return }
             var item=request
             item.identity=identity
-            if let answer=AskPolicy.resolve(target,pin:identity?.pin,saved:self.saved,temporary:self.temporary) {
+            if let answer=AskPolicy.resolve(target,pin:identity?.pin,saved:self.saved,temporary:self.temporary,silent:self.silent) {
                 self.send(id,answer)
                 return
             }
@@ -295,6 +298,16 @@ struct FirstRequestSettings:View {
                 Spacer()
                 Button("Close"){ gate.settings=false }.keyboardShortcut(.cancelAction)
             }
+            let ru=InterfaceLanguage.code=="ru"
+            Picker(ru ? "Новые подключения":"New connections",selection:$gate.silent) {
+                Text(ru ? "Спрашивать":"Ask").tag(false)
+                Text(ru ? "Тихий режим":"Silent").tag(true)
+            }.pickerStyle(.segmented)
+            Text(gate.silent
+                 ? (ru ? "Без запрета TCP передаётся правилам Xray даже без подтверждения подписей. Новые разрешения не сохраняются." : "Unless denied, TCP follows Xray rules even without verified signatures. No new grants are saved.")
+                 : (ru ? "Новые TCP-запросы без подходящего правила ждут ответа до 25 секунд." : "New TCP requests without a matching rule wait up to 25 seconds."))
+                .font(.callout).foregroundStyle(gate.silent ? NexusTheme.warning : NexusTheme.muted)
+                .fixedSize(horizontal:false,vertical:true)
             if gate.transparent {
                 Label("Transparent ASK · Full TUN",systemImage:"shield.lefthalf.filled").foregroundStyle(NexusTheme.accent)
                 Text("Stop Full TUN to end this session.")

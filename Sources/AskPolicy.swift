@@ -41,10 +41,11 @@ struct SessionDecision {
 
 
 enum AskPolicy {
-    static func resolve(_ target:AskTarget,pin:String?,saved:[AskRule],temporary:[SessionDecision])->Bool? {
+    static func resolve(_ target:AskTarget,pin:String?,saved:[AskRule],temporary:[SessionDecision],silent:Bool=false)->Bool? {
         let exact=saved.filter { $0.target==target }
         let matches=temporary.filter { $0.scope.matches($0.target,target) }
         if exact.contains(where:{ !$0.allow }) || matches.contains(where:{ !$0.allow }) { return false }
+        if silent { return true }
         guard let pin else { return nil }
         if exact.contains(where:{ $0.pin==pin }) || matches.contains(where:{ $0.pin==pin }) { return true }
         return nil

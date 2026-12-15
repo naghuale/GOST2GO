@@ -26,6 +26,9 @@ import Foundation
         case "port":decision=result(other,.port)
         case "mismatch":decision=result(other,.exact)
         case "process":decision=result(other,.all)
+        case "silent":decision=AskPolicy.resolve(target,pin:nil,saved:[],temporary:[],silent:true)
+        case "silent-deny":decision=AskPolicy.resolve(target,pin:nil,saved:[AskRule(target:target,allow:false)],temporary:[],silent:true)
+        case "silent-temp":decision=AskPolicy.resolve(target,pin:pin,saved:[],temporary:[deny],silent:true)
         case "timeout":decision=nil
         default:exit(2)
         }
