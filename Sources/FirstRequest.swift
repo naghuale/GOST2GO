@@ -23,6 +23,13 @@ struct AskRequest:Identifiable {
     }
     private static let key="routing.ask.decisions.v1"
     @Published var settings=false
+    @Published var journalVisible=false
+    @Published private(set) var journal=[FirewallEvent]()
+    func clearJournal() { journal.removeAll() }
+    private func record(_ request:AskRequest,_ allow:Bool,_ reason:FirewallEvent.Reason) {
+        journal.insert(.init(request:request,allow:allow,silent:silent,tun:transparent,reason:reason),at:0)
+        if journal.count>128 { journal.removeLast(journal.count-128) }
+    }
     @Published var silent=UserDefaults.standard.bool(forKey:"routing.ask.silent") {
         didSet { UserDefaults.standard.set(silent,forKey:"routing.ask.silent") }
     }
@@ -138,6 +145,7 @@ struct AskRequest:Identifiable {
         if msg.event=="closed" {
             checking.remove(id)
             let first=waiting.first?.id==id
+            if let item=waiting.first(where:{$0.id==id}) { record(item,false,.expired) }
             waiting.removeAll{$0.id==id}
             if first { present() }
             return
@@ -151,10 +159,11 @@ struct AskRequest:Identifiable {
                 FirewallIdentity.read(pid:pid,path:path)
             }.value
             guard let self,self.checking.remove(id) != nil else { return }
-            if pid>0 && identity==nil { self.send(id,false); return }
+            if pid>0 && identity==nil { self.record(request,false,.identity); self.send(id,false); return }
             var item=request
             item.identity=identity
             if let answer=AskPolicy.resolve(target,pin:identity?.pin,saved:self.saved,temporary:self.temporary,silent:self.silent) {
+                self.record(item,answer,answer ? (self.silent ? .automatic : .matched) : .blocked)
                 self.send(id,answer)
                 return
             }
@@ -170,7 +179,10 @@ struct AskRequest:Identifiable {
             }.value
             guard let self,self.checking.remove(request.id) != nil,self.waiting.first?.id==request.id else { return }
             guard current==request.identity,Date().timeIntervalSince(request.date)<25 else {
+                self.record(request,false,current==request.identity ? .expired : .identity)
+                self.waiting.removeFirst()
                 self.send(request.id,false)
+                self.present()
                 return
             }
             self.finish(request,allow:allow,duration:allow && current?.pin==nil ? .once : duration,scope:scope)
@@ -185,6 +197,7 @@ struct AskRequest:Identifiable {
             saved.removeAll{$0.target==request.target}
             saved.append(AskRule(target:request.target,allow:allow,pin:request.identity?.pin))
         }
+        record(request,allow,.manual)
         send(request.id,allow)
         waiting.removeFirst()
         present()
@@ -250,6 +263,9 @@ struct LiveAskCard:View {
                 Text(verbatim:request.pid>0 ? "PID "+String(request.pid) : "Full TUN")
                 Text(verbatim:target.path).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle).help(target.path)
                 if let identity=request.identity {
+                    if gate.transparent {
+                        Text(ru ? "PID по сокету и пути · Full TUN" : "PID by socket and path · Full TUN").font(.caption).foregroundStyle(NexusTheme.muted)
+                    }
                     Text(verbatim:identity.source.summary).foregroundStyle(identity.source.pin==nil ? NexusTheme.warning : NexusTheme.signal)
                     if let parent=identity.parent {
                         Text(verbatim:(ru ? "Родитель" : "Parent")+" · "+String(parent.pid)+" · "+parent.path)
@@ -296,6 +312,9 @@ struct FirstRequestSettings:View {
             HStack {
                 Label("First request",systemImage:"hand.raised").font(.title2.bold())
                 Spacer()
+                Button { gate.journalVisible=true } label: {
+                    Label(InterfaceLanguage.code=="ru" ? "Журнал":"Journal",systemImage:"list.bullet.rectangle")
+                }
                 Button("Close"){ gate.settings=false }.keyboardShortcut(.cancelAction)
             }
             let ru=InterfaceLanguage.code=="ru"
@@ -343,6 +362,7 @@ struct FirstRequestSettings:View {
                 }
             }.frame(height:175)
         }.padding(20).frame(width:540).background(NexusTheme.canvas).foregroundStyle(NexusTheme.ink).buttonStyle(CyberButton()).preferredColorScheme(.dark)
+        .sheet(isPresented:$gate.journalVisible) { FirewallJournal(gate:gate) }
     }
 }
 

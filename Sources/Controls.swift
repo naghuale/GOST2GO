@@ -633,7 +633,7 @@ struct FullTunPanel: View {
         HStack {
             Label("Next Full TUN start",systemImage:"app")
             Spacer()
-            Text(verbatim:"PROXY ×\(model.applicationRules.values.filter{$0=="PROXY"}.count)   DIRECT ×\(model.applicationRules.values.filter{$0=="DIRECT"}.count)   REJECT ×\(model.applicationRules.values.filter{$0=="REJECT"}.count)").font(NexusTheme.metric)
+            Text(verbatim:"PROXY ×\(model.applicationRules.values.filter{["PROXY","TCP-ONLY","NO-QUIC"].contains($0)}.count)   DIRECT ×\(model.applicationRules.values.filter{$0=="DIRECT"}.count)   REJECT ×\(model.applicationRules.values.filter{$0=="REJECT"}.count)").font(NexusTheme.metric)
         }
         if model.applicationRules.values.contains("ASK") || gate.transparent {
             Label("Transparent ASK · Full TUN",systemImage:"shield.lefthalf.filled").foregroundStyle(NexusTheme.accent)

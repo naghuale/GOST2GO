@@ -31,6 +31,12 @@ def preview(q):
             return dict(action='REJECT',rule='Full TUN · process_name')
         a=rules.get(path,'PROXY')
         rule='PROCESS-PATH · '+a if path in rules else 'FINAL · Xray'
+        if a in ('TCP-ONLY','NO-QUIC'):
+            if net=='udp' and (a=='TCP-ONLY' or port==443):
+                return dict(action='REJECT',rule=rule+' · UDP')
+            if net=='udp':
+                return dict(action='UNKNOWN',rule=rule+' · QUIC → REJECT / UDP → PROXY')
+            return dict(action='PROXY',rule=rule)
         if a=='ASK' and net=='udp':
             a='REJECT'
             rule+=' · UDP'

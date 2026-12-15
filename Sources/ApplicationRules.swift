@@ -71,13 +71,24 @@ struct ApplicationRules:View {
                         Button { draft.action=action; draft.error="" } label:{
                             Label(action,systemImage:action=="ASK" ? "hand.raised" : action=="PROXY" ? "bolt" : action=="DIRECT" ? "globe" : "nosign")
                                 .foregroundStyle(tone(action))
-                        }.buttonStyle(CyberButton(kind:.tab(action==draft.action)))
+                        }.buttonStyle(CyberButton(kind:.tab(action==draft.action || (action=="PROXY" && ["TCP-ONLY","NO-QUIC"].contains(draft.action)))))
                     }
                     Spacer()
                     Button("Save"){ save() }.disabled(draft.path.isEmpty || model.applicationRules[draft.path]==draft.action)
                 }
+                if ["PROXY","TCP-ONLY","NO-QUIC"].contains(draft.action) {
+                    let ru=InterfaceLanguage.code=="ru"
+                    Picker("UDP",selection:$draft.action) {
+                        Text(ru ? "Через Xray":"Via Xray").tag("PROXY")
+                        Text(ru ? "Без QUIC":"No QUIC").tag("NO-QUIC")
+                        Text(ru ? "Только TCP":"TCP only").tag("TCP-ONLY")
+                    }.pickerStyle(.segmented)
+                    if draft.action=="NO-QUIC" {
+                        Text(ru ? "Блокируются весь UDP/443 и распознанный QUIC на других портах." : "Blocks all UDP/443 and detected QUIC on other ports.").font(.caption).foregroundStyle(NexusTheme.warning)
+                    }
+                }
                 if draft.action=="ASK" {
-                    Text("TCP waits for a decision. ASK drops UDP and QUIC. Unknown processes are blocked. Keep GOST2GO open.").foregroundStyle(.orange)
+                    Text(InterfaceLanguage.code=="ru" ? "ASK обрабатывает TCP в выбранном режиме. UDP и QUIC блокируются. Оставьте GOST2GO открытым." : "ASK handles TCP in the selected mode. UDP and QUIC are blocked. Keep GOST2GO open.").foregroundStyle(.orange)
                 }
                 if draft.action=="DIRECT" {
                     Text("Bypasses Xray via the physical interface. Incompatible with Kill Switch.").foregroundStyle(.orange)
