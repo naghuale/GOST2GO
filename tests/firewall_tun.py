@@ -149,22 +149,24 @@ def run(mode,x):
             return offsets
         before=len(seen)
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
-            sampling=pool.submit(probes,started,1.2)
+            sampling=pool.submit(probes,started,3.8)
             time.sleep(.12) # sample physical-route attempts under PF before TUN exists
             sb=start('sing-box',cfg)
             offsets=sampling.result()
-        assert offsets[0]<.1 and offsets[-1]>=1 and len(offsets)>=8 and len(seen)==before
+        assert offsets[0]<.1 and offsets[-1]>=3 and len(offsets)>=20 and len(seen)==before
         tun.inspect_guard()
         anchor=json.loads((base/'guard.json').read_text())['anchor']
         stats=tun.pf('-a',anchor,'-vvsr')
         blocked=sum(map(int,re.findall(r'Packets:\s*(\d+)',stats)))
         print(mode,'PF blocked packets',blocked)
         assert blocked>0
-        print(mode,'startup samples',len(offsets),'first ms',round(offsets[0]*1000),'receiver delta',len(seen)-before)
+        print(mode,'first second rounds',sum(t<1 for t in offsets),'startup samples',len(offsets),'first ms',round(offsets[0]*1000),'receiver delta',len(seen)-before)
     else:
         sb=start('sing-box',cfg)
     wait(lambda:all(tun.route_to(ip).get('interface')==name for ip in ips))
     if ask:
+        time.sleep(.45) # Drain the final pre-authorization sniff window.
+        assert len(seen)==before
         control.stdin.write(json.dumps(dict(paths=[path],token=token))+'\n')
         control.stdin.flush()
         assert read(control)=='armed'
