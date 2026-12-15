@@ -88,7 +88,7 @@ struct ApplicationRules:View {
                     }
                 }
                 if draft.action=="ASK" {
-                    Text(InterfaceLanguage.code=="ru" ? "ASK обрабатывает TCP в выбранном режиме. UDP и QUIC блокируются. Оставьте GOST2GO открытым." : "ASK handles TCP in the selected mode. UDP and QUIC are blocked. Keep GOST2GO open.").foregroundStyle(.orange)
+                    Text(InterfaceLanguage.code=="ru" ? "ASK проверяет TCP, UDP и QUIC. Оставьте GOST2GO открытым." : "ASK checks TCP, UDP and QUIC. Keep GOST2GO open.").foregroundStyle(.orange)
                 }
                 if draft.action=="DIRECT" {
                     Text("Bypasses Xray via the physical interface. Incompatible with Kill Switch.").foregroundStyle(.orange)

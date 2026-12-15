@@ -637,7 +637,7 @@ struct FullTunPanel: View {
         }
         if model.applicationRules.values.contains("ASK") || gate.transparent {
             Label("Transparent ASK · Full TUN",systemImage:"shield.lefthalf.filled").foregroundStyle(NexusTheme.accent)
-            Text("TCP waits for a decision. ASK drops UDP and QUIC. Unknown processes are blocked. Keep GOST2GO open.")
+            Text(InterfaceLanguage.code=="ru" ? "ASK проверяет TCP, UDP и QUIC. Оставьте GOST2GO открытым." : "ASK checks TCP, UDP and QUIC. Keep GOST2GO open.")
             if gate.ready && !gate.transparent {
                 Button("Stop manual ASK first"){ gate.stop() }
             } else if gate.transparent && gate.ready {

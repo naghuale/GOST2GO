@@ -10,20 +10,22 @@ struct AskRequest:Identifiable {
     let date=Date()
     var row:TrafficRow {
         TrafficRow(key:id,site:nil,client:ClientProcess(pid:pid,name:target.name,executable:target.path),
-                   fields:[date.formatted(date:.omitted,time:.standard),"pending","tcp",target.host,String(target.port),"ASK"],sample:nil)
+                   fields:[date.formatted(date:.omitted,time:.standard),"pending",target.network.lowercased(),target.host,String(target.port),"ASK"],sample:nil)
     }
 }
 
 @MainActor final class FirstRequest:ObservableObject {
     private struct Message:Decodable {
         let event:String
-        let id,path,host,pin:String?
+        let id,path,host,pin,network:String?
+        let denies:[SessionDecision]?
         let port:Int?
         let pid:Int32?
     }
     private static let key="routing.ask.decisions.v1"
     @Published var settings=false
     @Published var journalVisible=false
+    @Published var blockedOnly=false
     @Published private(set) var journal=[FirewallEvent]()
     func clearJournal() { journal.removeAll() }
     private func record(_ request:AskRequest,_ allow:Bool,_ reason:FirewallEvent.Reason) {
@@ -46,18 +48,40 @@ struct AskRequest:Identifiable {
     private var worker:Process?
     private var input:FileHandle?
     @Published private(set) var temporary=[SessionDecision]()
-    func clearTemporary() { temporary=[] }
+    func clearTemporary() {
+        temporary=[]
+        if transparent { try? input?.write(contentsOf:Data("{\"denies\":[]}\n".utf8)) }
+    }
+    private var resumed=false
+    private var termination:NSObjectProtocol?
+    private struct Reply:Encodable {
+        let id:String
+        let allow:Bool
+        let denies:[SessionDecision]
+    }
     private var panel:NSPanel?
     init() {
         if let raw=UserDefaults.standard.data(forKey:Self.key),
            let rules=try? JSONDecoder().decode([AskRule].self,from:raw) { saved=rules }
+        termination=NotificationCenter.default.addObserver(forName:NSApplication.willTerminateNotification,object:nil,queue:.main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.stop() }
+        }
+        if CommandLine.arguments.dropFirst().first=="--resume-ask" {
+            resumed=true
+            transparent=true
+            starting=true
+            input=FileHandle.standardOutput
+            _ = fcntl(STDOUT_FILENO,F_SETNOSIGPIPE,1)
+            observe(FileHandle.standardInput,nil)
+        }
     }
+    deinit { if let termination { NotificationCenter.default.removeObserver(termination) } }
     func launchTUN(_ model:ControlModel) {
         let action=model.requestGuard ? "guard" : "full"
         let rules=model.applicationRules
         let paths=rules.filter { $0.value=="ASK" }.map(\.key)
         if paths.isEmpty { model.command("tun",action); return }
-        guard !starting,worker==nil else { model.status="Stop manual ASK first"; return }
+        guard !resumed,!starting,worker==nil else { model.status="Stop manual ASK first"; return }
         start { [weak self,weak model] bridge in
             guard let self,let model,rules==model.applicationRules,
                   (action=="guard")==model.requestGuard,!model.busy else { self?.stop(); return }
@@ -74,7 +98,7 @@ struct AskRequest:Identifiable {
         }
     }
     func start(prepare:((String)->Void)?=nil) {
-        guard worker==nil,let script=Bundle.main.path(forResource:"first_request",ofType:"py") else { return }
+        guard !resumed,worker==nil,let script=Bundle.main.path(forResource:"first_request",ofType:"py") else { return }
         let task=Process(),commands=Pipe(),events=Pipe()
         task.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
         transparent=prepare != nil
@@ -89,34 +113,39 @@ struct AskRequest:Identifiable {
         input=commands.fileHandleForWriting
         _ = fcntl(commands.fileHandleForWriting.fileDescriptor,F_SETNOSIGPIPE,1)
         do { try task.run() } catch { stop(); failed=true; return }
+        observe(events.fileHandleForReading,task)
+    }
+    private func observe(_ source:FileHandle,_ task:Process?) {
         DispatchQueue.global(qos:.utility).async { [weak self] in
             var buffer=Data()
             while true {
-                let chunk=events.fileHandleForReading.availableData
+                let chunk=source.availableData
                 if chunk.isEmpty { break }
                 buffer.append(chunk)
                 while let end=buffer.firstIndex(of:10) {
                     let line=Data(buffer[..<end])
                     buffer.removeSubrange(...end)
                     DispatchQueue.main.async { [weak self] in
-                        guard let self,self.worker===task else { return }
+                        guard let self,self.worker===task,task != nil || self.resumed else { return }
                         self.receive(line)
                     }
                 }
             }
             DispatchQueue.main.async { [weak self] in
-                guard let self,self.worker===task else { return }
+                guard let self,self.worker===task,task != nil || self.resumed else { return }
                 self.stop()
                 self.failed=true
             }
         }
     }
     func stop() {
+        if transparent { try? input?.write(contentsOf:Data("{\"stop\":true}\n".utf8)) }
+        resumed=false
         if let task=worker,task.isRunning { task.terminate() }
         worker=nil
         prepared=nil
         transparent=false
-        try? input?.close()
+        if input !== FileHandle.standardOutput { try? input?.close() }
         input=nil
         ready=false
         starting=false
@@ -128,13 +157,19 @@ struct AskRequest:Identifiable {
     }
     private func send(_ id:String,_ allow:Bool) {
         do {
-            var bytes=try JSONSerialization.data(withJSONObject:["id":id,"allow":allow])
+            var bytes=try JSONEncoder().encode(Reply(id:id,allow:allow,denies:temporary.filter { !$0.allow }))
             bytes.append(10)
             try input?.write(contentsOf:bytes)
         } catch { stop(); failed=true }
     }
     private func receive(_ line:Data) {
         guard let msg=try? JSONDecoder().decode(Message.self,from:line) else { return }
+        if msg.event=="recover",resumed,starting,let denies=msg.denies {
+            temporary=denies.filter { !$0.allow }
+            do { try input?.write(contentsOf:Data("resume\n".utf8)) }
+            catch { stop(); failed=true }
+            return
+        }
         if msg.event=="ready",let callback=prepared,let port=msg.port,let pin=msg.pin {
             prepared=nil
             callback("\(port):\(pin)")
@@ -150,9 +185,12 @@ struct AskRequest:Identifiable {
             if first { present() }
             return
         }
-        guard msg.event=="ask",let path=msg.path,let host=msg.host,let port=msg.port,let pid=msg.pid else { return }
-        let target=AskTarget(path:path,host:host,port:port)
+        guard ["ask","blocked"].contains(msg.event),let path=msg.path,let host=msg.host,let port=msg.port,let pid=msg.pid else { return }
+        let net=msg.network ?? "TCP"
+        guard ["TCP","UDP","QUIC"].contains(net) else { send(id,false); return }
+        let target=AskTarget(path:path,host:host,port:port,datagram:net=="TCP" ? nil : net)
         let request=AskRequest(id:id,target:target,pid:pid)
+        if msg.event=="blocked" { record(request,false,.capacity); return }
         checking.insert(id)
         Task { [weak self] in
             let identity=await Task.detached(priority:.userInitiated) {
@@ -250,7 +288,7 @@ struct LiveAskCard:View {
                 Image(nsImage:processIcon).resizable().frame(width:42,height:42)
                 VStack(alignment:.leading,spacing:4) {
                     Text(verbatim:target.name).font(.title2.bold()).lineLimit(1)
-                    Text(verbatim:"TCP → "+target.address).font(.body.monospaced().bold()).foregroundStyle(NexusTheme.accent)
+                    Text(verbatim:target.network+" → "+target.address).font(.body.monospaced().bold()).foregroundStyle(NexusTheme.accent)
                         .lineLimit(2).truncationMode(.middle).help(target.address)
                 }
                 Spacer()
@@ -289,7 +327,7 @@ struct LiveAskCard:View {
                         .tag(item).disabled(state.duration != .session && item != .exact)
                 }
             }.pickerStyle(.radioGroup).disabled(state.duration != .session)
-            Text(ru ? "Без ответа запрос блокируется. Разрешённый TCP проходит через правила Xray." : "No reply blocks the request. Allowed TCP follows Xray rules.")
+            Text(ru ? "Без ответа запрос блокируется. Разрешённый трафик проходит через правила Xray." : "No reply blocks the request. Allowed traffic follows Xray rules.")
                 .foregroundStyle(NexusTheme.muted).font(.caption).fixedSize(horizontal:false,vertical:true)
             HStack {
                 Button(role:.destructive) { answer(false) } label: { Label(ru ? "Запретить" : "Deny",systemImage:"nosign") }
@@ -323,8 +361,8 @@ struct FirstRequestSettings:View {
                 Text(ru ? "Тихий режим":"Silent").tag(true)
             }.pickerStyle(.segmented)
             Text(gate.silent
-                 ? (ru ? "Без запрета TCP передаётся правилам Xray даже без подтверждения подписей. Новые разрешения не сохраняются." : "Unless denied, TCP follows Xray rules even without verified signatures. No new grants are saved.")
-                 : (ru ? "Новые TCP-запросы без подходящего правила ждут ответа до 25 секунд." : "New TCP requests without a matching rule wait up to 25 seconds."))
+                 ? (ru ? "Без запрета трафик передаётся правилам Xray даже без подтверждения подписей. Новые разрешения не сохраняются." : "Unless denied, traffic follows Xray rules even without verified signatures. No new grants are saved.")
+                 : (ru ? "Новые запросы без подходящего правила ждут ответа до 25 секунд." : "New requests without a matching rule wait up to 25 seconds."))
                 .font(.callout).foregroundStyle(gate.silent ? NexusTheme.warning : NexusTheme.muted)
                 .fixedSize(horizontal:false,vertical:true)
             if gate.transparent {
@@ -337,7 +375,7 @@ struct FirstRequestSettings:View {
                 if gate.ready { Button("Stop"){ gate.stop() } }
                 else { Button("Enable"){ gate.start() }.disabled(gate.starting || controls.engines["xray"]?.active != true) }
             }.padding(12).nexusPanel()
-            Text("Manual TCP mode requires Xray and this SOCKS5 proxy. For transparent TCP, select ASK in Application rules and start Full TUN.")
+            Text("Manual TCP mode requires Xray and this SOCKS5 proxy. For transparent TCP, UDP and QUIC, select ASK in Application rules and start Full TUN.")
             }
             Text("Keep GOST2GO open. Stopping ASK disconnects its clients.").foregroundStyle(.orange)
             if gate.failed { Text("ASK stopped. Check the listener or restart Full TUN.").foregroundStyle(.orange) }
@@ -352,7 +390,7 @@ struct FirstRequestSettings:View {
                         HStack {
                             VStack(alignment:.leading) {
                                 Text(verbatim:rule.target.name).help(rule.target.path)
-                                Text(verbatim:rule.target.address).font(NexusTheme.metric).textSelection(.enabled)
+                                Text(verbatim:rule.target.network+" · "+rule.target.address).font(NexusTheme.metric).textSelection(.enabled)
                             }
                             Spacer()
                             Text(rule.allow && rule.pin==nil ? (InterfaceLanguage.code=="ru" ? "Нужно подтверждение":"Confirm again") : uiText(rule.allow ? "Allow" : "Block")).foregroundStyle(rule.allow ? NexusTheme.signal : NexusTheme.warning)

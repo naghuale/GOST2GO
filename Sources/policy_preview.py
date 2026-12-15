@@ -38,8 +38,7 @@ def preview(q):
                 return dict(action='UNKNOWN',rule=rule+' · QUIC → REJECT / UDP → PROXY')
             return dict(action='PROXY',rule=rule)
         if a=='ASK' and net=='udp':
-            a='REJECT'
-            rule+=' · UDP'
+            rule+=' · UDP / QUIC'
         return dict(action=a,rule=rule)
     parsed,db=configui.checked(q['text'])
     result=inspect(parsed,host,port,db,net)
