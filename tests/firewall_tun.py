@@ -6,6 +6,67 @@ from unittest.mock import patch
 src=Path(__file__).resolve().parents[1]/'Sources'
 sys.path.insert(0,str(src))
 import engine, tun
+import fcntl, plistlib, pwd
+def setup_lab(root):
+    import full_tun, proxycheck
+    engine.ROOT=root/'Library/Application Support/GOST2GO'
+    tun.MARKER=root/'pending'
+    engine.domain='system'
+    engine.label=lambda _: 'local.gost2go.firewall.'+os.environ['LAB_ID']
+    # The fixture has two local redirects instead of public exit servers.
+    def check_pair(previous):
+        pair=json.loads((root/'pair.json').read_bytes())
+        current=json.loads((engine.ROOT/'xray.json').read_bytes())
+        old=json.loads(previous)
+        assert current!=old and current in pair and old in pair
+        assert json.loads((engine.ROOT/'session.json').read_bytes())==runtime(current)
+        assert tun.MARKER.stat().st_uid==0
+    full_tun.verify_pair=check_pair
+    proxycheck.managed_pid=lambda *_:lab_pid()
+
+def runtime(profile):
+    port=profile['outbounds'][0]['settings']['servers'][0]['port']
+    return dict(log=dict(loglevel='warning'),inbounds=profile['inbounds'],outbounds=[
+        dict(protocol='freedom',sendThrough='127.0.0.1',settings=dict(redirect='127.0.0.1:'+str(port)))])
+
+def job():
+    return engine.domain+'/'+engine.label('xray')
+
+def lab_pid():
+    info=engine.call('/bin/launchctl','print',job(),timeout=3)
+    pid=int(re.search(r'(?m)^\s*pid = (\d+)\s*$',info).group(1))
+    assert engine.identity(pid)==str(engine.ROOT/'xray/26.11.9/xray')
+    return pid
+
+def boot():
+    cfg=runtime(json.loads((cores/'xray.json').read_bytes()))
+    engine.save(cores/'session.json',cfg)
+    (cores/'session.json').chmod(0o644)
+    engine.call('/bin/launchctl','bootstrap','system',cores/'xray.plist')
+    engine.wait_ready('xray',exe,cfg)
+    return lab_pid()
+
+def smart():
+    import profile_switch
+    selected=subprocess.check_output([base/'smart'],text=True).strip()
+    assert selected=='b.test'
+    def probe(raw):
+        port=profile_server(json.loads(raw))
+        with socket.create_connection(('127.0.0.1',port),timeout=2) as s:
+            s.sendall(b'test')
+            assert s.recv(4)==b'test'
+        return dict(ip='127.0.0.1',ms=1)
+    def profile_server(profile):
+        return profile['outbounds'][0]['settings']['servers'][0]['port']
+    with (cores/'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        profile_switch.switch(cores,selected,True,lambda raw:validate(raw),probe,
+                              lambda:engine.call('/bin/launchctl','bootout',job()),boot)
+    print('SMART selected',selected,'launchd PID',lab_pid())
+
+def validate(raw):
+    assert json.loads(raw)==profiles[1]
+    engine.call(exe,'run','-test','-config',base/'candidate.json')
 
 if sys.argv[1:3]==['worker','--transparent']:
     import first_request
@@ -13,12 +74,9 @@ if sys.argv[1:3]==['worker','--transparent']:
     if os.environ.get('LAB_SOAK')=='1':
         fixture=Path(os.environ['LAB_FIXTURE'])
         assert str(fixture).endswith('/_temp/gost-lab')
-        engine.ROOT=fixture/'Library/Application Support/GOST2GO'
-        tun.MARKER=fixture/'pending'
+        setup_lab(fixture)
     pid=int(os.environ['LAB_XRAY'])
-    if os.environ.get('LAB_SOAK')=='1':
-        first_request.proxycheck.managed_pid=lambda *_:engine.process('xray')
-    else: first_request.proxycheck.managed_pid=lambda *_: pid if (engine.identity(pid) or '').endswith('/xray') else None
+    if os.environ.get('LAB_SOAK')!='1': first_request.proxycheck.managed_pid=lambda *_: pid if (engine.identity(pid) or '').endswith('/xray') else None
     asyncio.run(first_request.main(json.loads(os.environ['LAB_RESTART'])))
     sys.exit()
 
@@ -86,7 +144,11 @@ def echo_server():
 
 class UDP(socketserver.BaseRequestHandler):
     conns={}
+    exit_ports={}
+    mutex=threading.Lock()
     def handle(self):
+        with self.mutex: self.dispatch()
+    def dispatch(self):
         data,sock=self.request
         if data.startswith(b'datagram'):
             if data.startswith(b'datagram:stream:'):
@@ -95,15 +157,19 @@ class UDP(socketserver.BaseRequestHandler):
             sock.sendto(data,self.client_address)
             return
         seen.append('quic')
-        if self.client_address not in self.conns:
-            head=pull_quic_header(Buffer(data=data))
-            self.conns[self.client_address]=QuicConnection(configuration=servercfg,original_destination_connection_id=head.destination_cid)
-        q=self.conns[self.client_address]
+        head=pull_quic_header(Buffer(data=data),host_cid_length=8)
+        q=self.conns.get(head.destination_cid)
+        if q is None:
+            if len(data)<1200: return
+            q=QuicConnection(configuration=servercfg,original_destination_connection_id=head.destination_cid)
+            self.conns[head.destination_cid]=q
         q.receive_datagram(data,self.client_address,time.monotonic())
         while event:=q.next_event():
             if isinstance(event,StreamDataReceived):
+                self.exit_ports[event.data]=sock.getsockname()[1]
                 q.send_stream_data(event.stream_id,event.data,end_stream=event.end_stream)
         for data,addr in q.datagrams_to_send(time.monotonic()): sock.sendto(data,addr)
+        for cid in q._host_cids: self.conns[cid.cid]=q
 def datagram(ip,port,quic,allowed,probe=False):
     before=len(seen)
     ok=False
@@ -231,6 +297,7 @@ class Session:
         self.q.connect(self.peer,time.monotonic())
         self.handshakes=self.echoes=0
         self.times=[]
+        self.last_sent=self.last_echo=self.exit_port=0
 
     def exchange(self,timeout):
         started=time.monotonic()
@@ -258,6 +325,9 @@ class Session:
             assert marker.startswith(received)
             if marker==received:
                 assert self.handshakes==1
+                self.exit_port=UDP.exit_ports.pop(marker)
+                self.last_sent=started
+                self.last_echo=time.monotonic()
                 self.echoes+=1
                 self.times.append(1000*(time.monotonic()-started))
                 return True
@@ -299,11 +369,11 @@ def recovery_soak(mode,log,worker,control,x,sb):
         return s
     def continuous(session):
         while time.monotonic()<end:
-            assert session.exchange(5),'lost QUIC echo'
+            assert session.exchange(12),'lost QUIC echo'
             time.sleep(.1)
-    def pulses():
+    def pulses(deadline):
         rounds=0
-        while time.monotonic()<end:
+        while time.monotonic()<deadline:
             payload=rounds.to_bytes(4,'big')
             for s in flows: s.sendall(payload)
             for s in flows: assert s.recv(4,socket.MSG_WAITALL)==payload
@@ -321,50 +391,48 @@ def recovery_soak(mode,log,worker,control,x,sb):
             with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as d:
                 d.sendto(marker,(ip,8124))
     all_samples=[]
+    sessions=[Session(ips[0],8443),Session(ips[1],443)]
+    end=float('inf')
     since=None
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        for fault,duration in [('watcher',30),('xray',90),('steady',1680)]:
-            pids=dict(supervisor=int(worker),watcher=last('watcher'),handler=last('handler'),
-                      controller=control.pid,xray=engine.process('xray'),tun=sb.pid)
-            assert all(pids.values())
-            flows=list(pool.map(open_flow,range(count)))
-            print(mode,fault,'established TCP',len(flows),'refill ms',round((time.monotonic()-since)*1000) if since else 0)
-            sessions=[Session(ips[0],8443),Session(ips[1],443)]
-            samples=[]
-            try:
-                for q in sessions: assert q.exchange(5)
-                end=time.monotonic()+duration
-                jobs=[pool.submit(continuous,q) for q in sessions]
-                tcp_job=pool.submit(pulses)
-                while time.monotonic()<end:
+        flows=[]
+        jobs=[]
+        try:
+            for fault,duration in [('watcher',30),('xray',30),('smart',60),('steady',1680)]:
+                pids=dict(supervisor=int(worker),watcher=last('watcher'),handler=last('handler'),
+                          controller=control.pid,xray=lab_pid(),tun=sb.pid)
+                assert all(pids.values())
+                if not flows:
+                    flows=list(pool.map(open_flow,range(count)))
+                print(mode,fault,'established TCP',len(flows),'refill ms',round((time.monotonic()-since)*1000) if since else 0)
+                if not jobs:
+                    for q in sessions: assert q.exchange(6)
+                    jobs=[pool.submit(continuous,q) for q in sessions]
+                samples=[]
+                deadline=time.monotonic()+duration
+                tcp_job=pool.submit(pulses,deadline)
+                while time.monotonic()<deadline:
                     measure(pids,samples)
                     if len(samples)%30==1:
                         protected()
-                        assert not tcp_job.done() and not any(job.done() for job in jobs)
-                        print('remaining',mode,fault,round(end-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2))
-                    time.sleep(min(2,max(0,end-time.monotonic())))
+                        for task in jobs+[tcp_job]:
+                            if task.done(): task.result()
+                        print('remaining',mode,fault,round(deadline-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2))
+                    time.sleep(min(2,max(0,deadline-time.monotonic())))
                 rounds=tcp_job.result()
-                for job in jobs: job.result()
                 print('LOAD',mode,fault,duration,'TCP rounds',rounds,'samples',len(samples))
                 assert rounds>=duration//3 and len(samples)>=duration//4
                 all_samples.extend(samples)
-                for q in sessions:
-                    assert q.exchange(4) and q.echoes>=duration
-                    times=sorted(q.times[1:])
-                    print('QUIC session',mode,fault,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,
-                          'first/p95/max ms',round(q.times[0]),round(times[int(.95*len(times))]),round(max(times)))
                 protected()
                 if fault=='steady': break
-                pid=pids[fault]
+                pid=pids.get(fault,pids['xray'])
                 if fault=='watcher':
                     cmd=subprocess.check_output(['/bin/ps','-p',str(pid),'-o','ppid=,command='],text=True)
-                    assert cmd.split()[0]==worker and 'firewall_tun.py worker --transparent --guarded --watcher ' in cmd
-                    assert '--handler' not in cmd
-                else:
-                    assert x.poll() is None and x.pid==pid
+                    assert cmd.split()[0]==worker and cmd.strip().endswith('/ask_sentinel.py '+str(pids['xray']))
+                else: assert pid==lab_pid()
                 since=time.monotonic()
-                if fault=='watcher': os.kill(pid,9)
-                else: kill(x)
+                if fault=='smart': smart()
+                else: os.kill(pid,9)
                 denied()
                 protected()
                 key='watcher' if fault=='watcher' else 'coreReady'
@@ -372,22 +440,40 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 ready=round(1000*(time.monotonic()-since))
                 with tcp(ips[0],443) as s: assert s.recv(4)==b'ping'
                 first=round(1000*(time.monotonic()-since))
-                probe=Session(ips[1],443)
-                try: assert probe.exchange(5)
-                finally: probe.sock.close()
+                for q in sessions:
+                    if jobs[sessions.index(q)].done(): jobs[sessions.index(q)].result()
+                    wait(lambda:q.last_sent>since and q.last_echo>q.last_sent)
                 print('RECOVERY',mode,fault,'ready/TCP/QUIC cumulative ms',ready,first,round(1000*(time.monotonic()-since)))
-                check_tcp_after(flows)
+                if fault=='watcher':
+                    assert ready<=1000 and first<=1000
+                    for s in flows: s.sendall(b'same')
+                    for s in flows: assert s.recv(4,socket.MSG_WAITALL)==b'same'
+                    print('SURVIVED watcher TCP',len(flows))
+                else:
+                    assert lab_pid()==last('coreReady')!=pid
+                    check_tcp_after(flows)
+                    for s in flows: s.close()
+                    flows=[]
+                if fault=='smart':
+                    assert all(q.exit_port==endpoints[1][1] for q in sessions)
                 for ip in ips:
                     datagram(ip,8124,False,False)
                     datagram(ip,8444,True,False)
                 protected()
-            finally:
-                end=0
-                for s in flows: s.close()
-                for q in sessions: q.sock.close()
+            end=0
+            for task in jobs: task.result()
+            for q in sessions:
+                assert q.handshakes==1 and q.echoes>=1800
+                times=sorted(q.times[1:])
+                print('QUIC session',mode,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,
+                      'first/p95/max ms',round(q.times[0]),round(times[int(.95*len(times))]),round(max(times)))
+        finally:
+            end=0
+            for s in flows: s.close()
+            for q in sessions: q.sock.close()
     decisions=log.read_text().splitlines()
     kind='manual' if mode=='manual' else 'automatic'
-    assert decisions.count('TCP '+kind)>=3*count and decisions.count('QUIC '+kind)>=6
+    assert decisions.count('TCP '+kind)>=3*count and decisions.count('QUIC '+kind)==2
     assert 'UDP deny' in decisions and 'QUIC deny' in decisions
     for key in all_samples[0]:
         cpu,rss=zip(*(s[key] for s in all_samples))
@@ -395,11 +481,11 @@ def recovery_soak(mode,log,worker,control,x,sb):
               *(round(v,2) for v in (sum(cpu)/len(cpu),max(cpu),sum(rss)/len(rss),max(rss))))
     assert not forbidden.intersection(seen)
     protected()
-    assert engine.process('xray')==last('coreReady') and control.poll() is None
+    assert lab_pid()==last('coreReady') and control.poll() is None
     control.stdin.write('stop\n')
     control.stdin.flush()
     control.wait(timeout=8)
-    os.kill(last('coreReady'),15)
+
 
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
@@ -520,6 +606,7 @@ def run(mode,x):
 def routes(): return [tun.route_to(ip) for ip in ips]
 os.umask(0o077)
 original=routes()
+own_job=False
 try:
     (base/'cert.cnf').write_text('[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n'
         '[dn]\nCN=fixture.test\n[ext]\nsubjectAltName=DNS:fixture.test\nextendedKeyUsage=serverAuth\n')
@@ -529,25 +616,49 @@ try:
     servercfg.load_cert_chain(str(base/'cert'),str(base/'key'))
     clientcfg=QuicConfiguration(is_client=True,alpn_protocols=['fixture'],server_name='fixture.test')
     clientcfg.load_verify_locations(str(base/'cert'))
-    endpoint=echo_server()
-    u=socketserver.UDPServer(endpoint,UDP)
-    threading.Thread(target=u.serve_forever,daemon=True).start()
-    config=dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
-        settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
-        settings=dict(redirect='127.0.0.1:'+str(endpoint[1])))])
-    x=start('xray',config)
+    endpoints=[echo_server(),echo_server()]
+    for endpoint in endpoints:
+        u=socketserver.UDPServer(endpoint,UDP)
+        threading.Thread(target=u.serve_forever,daemon=True).start()
     if fault:
-        engine.ROOT=cores
+        os.environ['LAB_ID']=sys.argv[3]+fault
+        setup_lab(base)
         exe=cores/'xray/26.11.9/xray'
         engine.save(exe.parent/'hash.json',dict(xray=hashlib.sha256(exe.read_bytes()).hexdigest()))
         engine.save(cores/'xray/state.json',dict(pin='26.11.9'))
-        engine.save(cores/'xray/process.json',dict(pid=x.pid,identity=str(exe)))
-        engine.save(cores/'session.json',config)
-        run(fault,x)
+        profiles=[]
+        (cores/'profiles').mkdir(exist_ok=True)
+        for host,endpoint in zip(['a.test','b.test'],endpoints):
+            profile=dict(inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
+                 settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='socks',
+                 settings=dict(servers=[dict(address=host,port=endpoint[1])]))])
+            profiles.append(profile)
+            engine.save(cores/'profiles'/(host+'.json'),profile)
+        engine.save(base/'pair.json',profiles)
+        engine.save(base/'candidate.json',runtime(profiles[1]))
+        engine.save(cores/'xray.json',profiles[0])
+        username=pwd.getpwuid(exe.stat().st_uid).pw_name
+        assert exe.stat().st_uid>0
+        plist=cores/'xray.plist'
+        plist.write_bytes(plistlib.dumps(dict(Label=engine.label('xray'),UserName=username,
+            ProgramArguments=[str(exe),'run','-config',str(cores/'session.json')],
+            WorkingDirectory=str(exe.parent),RunAtLoad=True,ThrottleInterval=1)))
+        plist.chmod(0o600)
+        assert subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode!=0
+        own_job=True
+        from types import SimpleNamespace
+        run(fault,SimpleNamespace(pid=boot()))
     else:
+        config=dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
+            settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
+            settings=dict(redirect='127.0.0.1:'+str(endpoints[0][1])))])
+        x=start('xray',config)
         for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
 finally:
     for child in reversed(children):kill(child)
+    if own_job:
+        subprocess.run(['/bin/launchctl','bootout',job()],capture_output=True)
+        assert subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode!=0
     tun.release_guard()
     wait(lambda:routes()==original)
     assert not forbidden.intersection(seen)

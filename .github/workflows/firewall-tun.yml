@@ -1,8 +1,8 @@
-name: Firewall 2.5 isolated macOS
+name: Firewall 2.6 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
@@ -32,6 +32,7 @@ jobs:
           export HOME="$RUNNER_TEMP/gost-lab"
           mkdir "$HOME"
           /usr/bin/python3 -IB tools/ci_cores.py
+          swiftc -parse-as-library Sources/SpeedHistory.swift tests/FirewallSmart.swift -o "$HOME/smart"
           swiftc -parse-as-library Sources/FirewallIdentity.swift Sources/AskPolicy.swift tests/FirewallControl.swift -o "$HOME/controller"
       - name: Two-address PF and TUN
         if: runner.environment == 'github-hosted'

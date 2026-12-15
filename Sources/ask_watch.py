@@ -106,6 +106,11 @@ async def run(commands,gate,restart,server,pin):
     if auth.get('stop'): return
     gate.auth=transparent_ask.credentials(auth['paths'],auth['token'])
     gate.datagrams=ask_datagram.credentials(auth['paths'],auth['token'])
+    guarded=hasattr(gate,'watching')
+    if guarded:
+        import ask_recovery
+        gate.session=await asyncio.to_thread(ask_recovery.Session)
+        gate.monitor=asyncio.create_task(gate.session.monitor(gate))
     while True:
         proc=await asyncio.create_subprocess_exec(sys.executable,'-IBu',str(Path(sys.argv[0]).resolve()),
             *sys.argv[1:],'--handler',stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
@@ -115,7 +120,10 @@ async def run(commands,gate,restart,server,pin):
         outgoing=asyncio.create_task(proc.stdout.readline())
         try:
             while True:
-                done,_=await asyncio.wait((incoming,outgoing),return_when=asyncio.FIRST_COMPLETED)
+                tasks=[incoming,outgoing]
+                if guarded: tasks.append(gate.monitor)
+                done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                if guarded and gate.monitor in done: gate.monitor.result()
                 if incoming in done:
                     line=incoming.result()
                     if not line:
@@ -134,6 +142,9 @@ async def run(commands,gate,restart,server,pin):
                         broker.resolve(event)
                     else:
                         if event.get('event')=='armed':
+                            if guarded:
+                                await asyncio.wait_for(gate.watching.wait(),5)
+                                event['watcher']=gate.watcher
                             broker.attach(proc.stdin)
                             gate.online=True
                             event['handler']=proc.pid

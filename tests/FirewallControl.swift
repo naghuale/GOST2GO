@@ -54,6 +54,8 @@ import Darwin
                             }
                         }
                     }
+                case "watcherReady":
+                    if recording { try report("watcher "+String((msg["watcher"] as! NSNumber).intValue)) }
                 case "coreReady": try report("coreReady "+String((msg["pid"] as! NSNumber).intValue))
                 case "offline": try report("offline")
                 case "armed":

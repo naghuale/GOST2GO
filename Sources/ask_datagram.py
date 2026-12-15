@@ -52,34 +52,55 @@ async def associate(remote,control,normalize):
     if ip not in ('127.0.0.1','0.0.0.0'): raise ValueError()
     return ('127.0.0.1',port)
 
-async def relay(gate,r,w,dest,data,normalize):
+async def relay(gate,r,w,dest,data,normalize,quic=False):
+    # Keep one frame read alive across SOCKS restarts. Never replay a sent datagram.
+    session=getattr(gate,'session',None) if quic else None
     loop=asyncio.get_running_loop()
-    expected=await loop.run_in_executor(None,gate.verify)
-    if not expected: raise ValueError()
-    remote,control=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',gate.upstream),3)
-    tasks=[]
-    sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    pending=None
+    prefix=bytes(3)+dest
     try:
-        peer=await asyncio.wait_for(associate(remote,control,normalize),3)
-        if await loop.run_in_executor(None,gate.verify)!=expected: raise ValueError()
-        sock.setblocking(False)
-        sock.connect(peer)
-        prefix=bytes(3)+dest
-        async def send(payload):
-            while True:
-                await loop.sock_sendall(sock,prefix+payload)
-                payload=await asyncio.wait_for(frame(r,dest,normalize),90)
-        async def receive():
-            while True:
-                raw=await loop.sock_recv(sock,65535)
-                if not raw.startswith(prefix): continue
-                payload=raw[len(prefix):]
-                w.write(dest+len(payload).to_bytes(2,'big')+b'\r\n'+payload)
-                await w.drain()
-        tasks=[asyncio.create_task(c) for c in (send(data),receive(),remote.read(1))]
-        await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+        while True:
+            if session:
+                await asyncio.wait_for(gate.watching.wait(),5)
+                changed=session.changed
+            expected=await asyncio.to_thread(gate.verify)
+            if not expected or (session and expected!=session.pid): raise ValueError()
+            remote,control=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',gate.upstream),3)
+            tasks=[]
+            sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+            try:
+                peer=await asyncio.wait_for(associate(remote,control,normalize),3)
+                if await asyncio.to_thread(gate.verify)!=expected: raise ValueError()
+                sock.setblocking(False)
+                sock.connect(peer)
+                async def send():
+                    nonlocal pending,data
+                    while True:
+                        if data is None:
+                            if pending is None:
+                                pending=asyncio.create_task(frame(r,dest,normalize))
+                            data=await asyncio.wait_for(asyncio.shield(pending),90)
+                            pending=None
+                        payload,data=data,None
+                        await loop.sock_sendall(sock,prefix+payload)
+                async def receive():
+                    while True:
+                        raw=await loop.sock_recv(sock,65535)
+                        if not raw.startswith(prefix): continue
+                        payload=raw[len(prefix):]
+                        w.write(dest+len(payload).to_bytes(2,'big')+b'\r\n'+payload)
+                        await w.drain()
+                tasks=[asyncio.create_task(c) for c in (send(),receive(),remote.read(1))]
+                done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
+                if not session or w.is_closing() or r.at_eof(): return
+                if tasks[0] in done and not isinstance(tasks[0].exception(),OSError): return
+            finally:
+                for task in tasks: task.cancel()
+                sock.close()
+                control.close()
+                await asyncio.gather(*tasks,return_exceptions=True)
+            await asyncio.wait_for(changed.wait(),12)
     finally:
-        for task in tasks: task.cancel()
-        sock.close()
-        control.close()
-        await asyncio.gather(*tasks,return_exceptions=True)
+        if pending:
+            pending.cancel()
+            await asyncio.gather(pending,return_exceptions=True)

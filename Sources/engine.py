@@ -63,7 +63,10 @@ def verified(k,v):
     manifest=json.loads((d/'hash.json').read_text())
     check(k in manifest and set(manifest)<={k,'geoip.dat','geosite.dat'},'Invalid manifest')
     for n,h in manifest.items():
-        check(hashlib.sha256((d/n).read_bytes()).hexdigest()==h,'File changed: '+n)
+        digest=hashlib.sha256()
+        with (d/n).open('rb') as binary:
+            while chunk:=binary.read(131072): digest.update(chunk)
+        check(digest.hexdigest()==h,'File changed: '+n)
     return d/k
 def needs_mtls(cfg):
     for ob in cfg.get('outbounds', []):
