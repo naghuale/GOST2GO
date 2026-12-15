@@ -46,16 +46,28 @@ async def handler(reader,gate,owner):
     """Only the handler can request a user decision and validate its process."""
     jobs={}
     slots=asyncio.Semaphore(12)
+    batches={}
+    async def lookup(args):
+        # Share only requests queued BEFORE the lookup starts. Rechecks use a fresh batch.
+        future=batches.get(args)
+        if future is None:
+            future=asyncio.get_running_loop().create_future()
+            batches[args]=future
+            async def scan():
+                batches.pop(args)
+                try: future.set_result(await asyncio.to_thread(owner,*args))
+                except Exception: future.set_result(0)
+            asyncio.create_task(scan())
+        return await asyncio.shield(future)
     async def check(msg):
         key=msg['check']
         args=tuple(msg[k] for k in ('path','host','port','network'))
         allow=False
         try:
             async with slots:
-                loop=asyncio.get_running_loop()
-                pid=await loop.run_in_executor(None,owner,*args)
+                pid=await lookup(args)
                 approved=await gate.decide((args[0],args[1],args[2],pid,args[3],key),pid)
-                if approved and (not pid or await loop.run_in_executor(None,owner,*args)==pid):
+                if approved and (not pid or await lookup(args)==pid):
                     allow=True
         except Exception:
             pass

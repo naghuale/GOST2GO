@@ -1,5 +1,5 @@
 """Disposable macOS only. PF protects exactly the two fixture IPs."""
-import concurrent.futures, re
+import concurrent.futures, re, hashlib
 import asyncio, json, os, select, socket, socketserver, subprocess, sys, threading, time
 from pathlib import Path
 from unittest.mock import patch
@@ -10,8 +10,15 @@ import engine, tun
 if sys.argv[1:3]==['worker','--transparent']:
     import first_request
     # The disposable Xray uses a fixture config, not an installed profile.
+    if os.environ.get('LAB_SOAK')=='1':
+        fixture=Path(os.environ['LAB_FIXTURE'])
+        assert str(fixture).endswith('/_temp/gost-lab')
+        engine.ROOT=fixture/'Library/Application Support/GOST2GO'
+        tun.MARKER=fixture/'pending'
     pid=int(os.environ['LAB_XRAY'])
-    first_request.proxycheck.managed_pid=lambda *_: pid if (engine.identity(pid) or '').endswith('/xray') else None
+    if os.environ.get('LAB_SOAK')=='1':
+        first_request.proxycheck.managed_pid=lambda *_:engine.process('xray')
+    else: first_request.proxycheck.managed_pid=lambda *_: pid if (engine.identity(pid) or '').endswith('/xray') else None
     asyncio.run(first_request.main(json.loads(os.environ['LAB_RESTART'])))
     sys.exit()
 
@@ -19,7 +26,7 @@ assert __debug__ and sys.platform=='darwin' and os.getuid()==0
 import resource
 count=int(sys.argv[4])
 fault=sys.argv[5] if len(sys.argv)>5 else None
-assert fault in (None,"watcher","xray")
+assert fault in (None,"manual","silent")
 assert count in (216,500)
 soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
 if soft<4096: resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
@@ -223,7 +230,7 @@ class Session:
         self.q=QuicConnection(configuration=clientcfg)
         self.q.connect(self.peer,time.monotonic())
         self.handshakes=self.echoes=0
-        self.longest=0
+        self.times=[]
 
     def exchange(self,timeout):
         started=time.monotonic()
@@ -252,7 +259,7 @@ class Session:
             if marker==received:
                 assert self.handshakes==1
                 self.echoes+=1
-                self.longest=max(self.longest,time.monotonic()-started)
+                self.times.append(1000*(time.monotonic()-started))
                 return True
         return False
 
@@ -282,14 +289,17 @@ def check_tcp_after(flows):
                 closed_count+=1
     print('TCP closed',closed_count,'unanswered',len(flows)-closed_count)
 
-def failure_soak(mode,log,worker,control,x,sb):
+def recovery_soak(mode,log,worker,control,x,sb):
+    def last(key):
+        rows=[line for line in log.read_text().splitlines() if line.startswith(key+' ')]
+        return int(rows[-1].split()[1]) if rows else 0
     def open_flow(i):
         s=tcp(ips[i%2],443)
         assert s.recv(4)==b'ping'
         return s
     def continuous(session):
         while time.monotonic()<end:
-            assert session.exchange(4),'lost QUIC echo'
+            assert session.exchange(5),'lost QUIC echo'
             time.sleep(.1)
     def pulses():
         rounds=0
@@ -300,66 +310,96 @@ def failure_soak(mode,log,worker,control,x,sb):
             rounds+=1
             time.sleep(.25)
         return rounds
-    handler=int(next(line.split()[1] for line in log.read_text().splitlines() if line.startswith('handler ')))
-    pids=dict(watcher=int(worker),handler=handler,controller=control.pid,xray=x.pid,tun=sb.pid)
-    samples=[]
+    journal=(base/'guard.json').read_bytes()
+    def protected():
+        assert (base/'guard.json').read_bytes()==journal
+        tun.inspect_guard()
+    def denied():
+        for ip in ips:
+            marker=b'datagram:outage:'+os.urandom(8)
+            forbidden.add(marker)
+            with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as d:
+                d.sendto(marker,(ip,8124))
+    all_samples=[]
+    since=None
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        flows=list(pool.map(open_flow,range(count)))
-        print(mode,fault,'established TCP',len(flows))
-        sessions=[Session(ips[0],8443),Session(ips[1],443)]
-        try:
-            for q in sessions: assert q.exchange(5)
-            end=time.monotonic()+120
-            jobs=[pool.submit(continuous,q) for q in sessions]
-            tcp_job=pool.submit(pulses)
-            while time.monotonic()<end:
-                measure(pids,samples)
-                time.sleep(min(2,max(0,end-time.monotonic())))
-            rounds=tcp_job.result()
-            for job in jobs: job.result()
-            print(mode,fault,'120s TCP rounds',rounds,'samples',len(samples))
-            assert rounds>=50 and len(samples)>=45
-            for key in samples[0]:
-                cpu,rss=zip(*(s[key] for s in samples))
-                print('METRIC',mode,fault,key,'CPU avg/max RSS MiB avg/max',
-                      *(round(v,2) for v in (sum(cpu)/len(cpu),max(cpu),sum(rss)/len(rss),max(rss))))
-            for q in sessions:
-                assert q.exchange(3) and q.echoes>=500
-                print('QUIC session',mode,fault,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,'max ms',round(1000*q.longest))
-            decisions=log.read_text().splitlines()
-            kind='manual' if mode=='manual' else 'automatic'
-            assert decisions.count('TCP '+kind)==count and decisions.count('QUIC '+kind)==2
-            tun.inspect_guard()
-            if fault=='watcher':
-                cmd=subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
-                assert cmd.strip().endswith('firewall_tun.py worker --transparent')
-                os.kill(int(worker),9)
-                control.wait(timeout=5)
-            else:
-                kill(x)
-            print(mode,fault,'SIGKILL')
-            before=len(seen)
-            check_tcp_after(flows)
-            for q in sessions:
-                try: assert not q.exchange(1)
-                except (ConnectionRefusedError,ConnectionResetError,BrokenPipeError): pass
-            for ip in ips:
-                with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET) as s:
-                    s.settimeout(1)
-                    try:
-                        s.connect((ip,443))
-                        s.sendall(b'post')
-                        assert closed(s)
-                    except (socket.timeout,ConnectionRefusedError,ConnectionResetError,BrokenPipeError): pass
-                datagram(ip,8123,False,False)
-                datagram(ip,443,True,False)
-            tun.inspect_guard()
-            print(mode,fault,'post-crash receiver delta',len(seen)-before)
-            assert len(seen)==before
-        finally:
-            end=0
-            for s in flows: s.close()
-            for q in sessions: q.sock.close()
+        for fault,duration in [('watcher',30),('xray',90),('steady',1680)]:
+            pids=dict(supervisor=int(worker),watcher=last('watcher'),handler=last('handler'),
+                      controller=control.pid,xray=engine.process('xray'),tun=sb.pid)
+            assert all(pids.values())
+            flows=list(pool.map(open_flow,range(count)))
+            print(mode,fault,'established TCP',len(flows),'refill ms',round((time.monotonic()-since)*1000) if since else 0)
+            sessions=[Session(ips[0],8443),Session(ips[1],443)]
+            samples=[]
+            try:
+                for q in sessions: assert q.exchange(5)
+                end=time.monotonic()+duration
+                jobs=[pool.submit(continuous,q) for q in sessions]
+                tcp_job=pool.submit(pulses)
+                while time.monotonic()<end:
+                    measure(pids,samples)
+                    if len(samples)%30==1:
+                        protected()
+                        assert not tcp_job.done() and not any(job.done() for job in jobs)
+                        print('remaining',mode,fault,round(end-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2))
+                    time.sleep(min(2,max(0,end-time.monotonic())))
+                rounds=tcp_job.result()
+                for job in jobs: job.result()
+                print('LOAD',mode,fault,duration,'TCP rounds',rounds,'samples',len(samples))
+                assert rounds>=duration//3 and len(samples)>=duration//4
+                all_samples.extend(samples)
+                for q in sessions:
+                    assert q.exchange(4) and q.echoes>=duration
+                    times=sorted(q.times[1:])
+                    print('QUIC session',mode,fault,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,
+                          'first/p95/max ms',round(q.times[0]),round(times[int(.95*len(times))]),round(max(times)))
+                protected()
+                if fault=='steady': break
+                pid=pids[fault]
+                if fault=='watcher':
+                    cmd=subprocess.check_output(['/bin/ps','-p',str(pid),'-o','ppid=,command='],text=True)
+                    assert cmd.split()[0]==worker and 'firewall_tun.py worker --transparent --guarded --watcher ' in cmd
+                    assert '--handler' not in cmd
+                else:
+                    assert x.poll() is None and x.pid==pid
+                since=time.monotonic()
+                if fault=='watcher': os.kill(pid,9)
+                else: kill(x)
+                denied()
+                protected()
+                key='watcher' if fault=='watcher' else 'coreReady'
+                wait(lambda:last(key) not in (0,pid))
+                ready=round(1000*(time.monotonic()-since))
+                with tcp(ips[0],443) as s: assert s.recv(4)==b'ping'
+                first=round(1000*(time.monotonic()-since))
+                probe=Session(ips[1],443)
+                try: assert probe.exchange(5)
+                finally: probe.sock.close()
+                print('RECOVERY',mode,fault,'ready/TCP/QUIC cumulative ms',ready,first,round(1000*(time.monotonic()-since)))
+                check_tcp_after(flows)
+                for ip in ips:
+                    datagram(ip,8124,False,False)
+                    datagram(ip,8444,True,False)
+                protected()
+            finally:
+                end=0
+                for s in flows: s.close()
+                for q in sessions: q.sock.close()
+    decisions=log.read_text().splitlines()
+    kind='manual' if mode=='manual' else 'automatic'
+    assert decisions.count('TCP '+kind)>=3*count and decisions.count('QUIC '+kind)>=6
+    assert 'UDP deny' in decisions and 'QUIC deny' in decisions
+    for key in all_samples[0]:
+        cpu,rss=zip(*(s[key] for s in all_samples))
+        print('METRIC',mode,key,'CPU avg/max RSS MiB avg/max',
+              *(round(v,2) for v in (sum(cpu)/len(cpu),max(cpu),sum(rss)/len(rss),max(rss))))
+    assert not forbidden.intersection(seen)
+    protected()
+    assert engine.process('xray')==last('coreReady') and control.poll() is None
+    control.stdin.write('stop\n')
+    control.stdin.flush()
+    control.wait(timeout=8)
+    os.kill(last('coreReady'),15)
 
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
@@ -373,7 +413,7 @@ def run(mode,x):
         log.write_text('')
         args=[str(base/'controller'),str(Path(__file__).resolve()),mode,str(os.getpid()),str(log)]
         control=launch(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
-            env={**os.environ,'LAB_SOAK':str(int(bool(fault))),'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
+            env={**os.environ,'LAB_FIXTURE':str(base),'LAB_SOAK':str(int(bool(fault))),'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
         port,pin,worker=read(control).split()
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
     else:
@@ -430,13 +470,7 @@ def run(mode,x):
         assert read(control)=='armed'
         if fault:
             wait(lambda:'handler ' in log.read_text())
-            failure_soak(mode,log,worker,control,x,sb)
-            if fault=='xray':
-                # Controller reads stdin only during bootstrap. Stop its fixture child directly.
-                cmd=subprocess.check_output(['/bin/ps','-p',worker,'-o','ppid=,command='],text=True)
-                assert cmd.split()[0]==str(control.pid) and cmd.strip().endswith('firewall_tun.py worker --transparent')
-                os.kill(int(worker),15)
-                control.wait(timeout=5)
+            recovery_soak(mode,log,worker,control,x,sb)
         else:
             decision='automatic' if mode=='silent' else 'manual'
             for ip,num,is_quic,allow in [(ips[0],8124,False,False),(ips[1],8444,True,False),
@@ -502,12 +536,16 @@ try:
         settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
         settings=dict(redirect='127.0.0.1:'+str(endpoint[1])))])
     x=start('xray',config)
-    modes=('manual','silent') if fault else ('NO-QUIC','PROXY','TCP-ONLY','manual','silent')
-    for mode in modes:
-        if x.poll() is not None:
-            assert fault=='xray'
-            x=start('xray',config)
-        run(mode,x)
+    if fault:
+        engine.ROOT=cores
+        exe=cores/'xray/26.11.9/xray'
+        engine.save(exe.parent/'hash.json',dict(xray=hashlib.sha256(exe.read_bytes()).hexdigest()))
+        engine.save(cores/'xray/state.json',dict(pin='26.11.9'))
+        engine.save(cores/'xray/process.json',dict(pid=x.pid,identity=str(exe)))
+        engine.save(cores/'session.json',config)
+        run(fault,x)
+    else:
+        for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
 finally:
     for child in reversed(children):kill(child)
     tun.release_guard()

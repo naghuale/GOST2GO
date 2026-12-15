@@ -1,15 +1,19 @@
-name: Firewall 2.4 isolated macOS
+name: Firewall 2.5 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
   crash:
     runs-on: macos-26
     if: github.repository == 'naghuale/GOST2GO'
-    timeout-minutes: 28
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [manual, silent]
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -32,7 +36,4 @@ jobs:
       - name: Two-address PF and TUN
         if: runner.environment == 'github-hosted'
         run: |
-          for fault in watcher xray; do
-            echo "Testing 500 concurrent connections, $fault failure"
-            sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" 500 "$fault"
-          done
+          sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" 500 "${{ matrix.mode }}"

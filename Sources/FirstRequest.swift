@@ -113,7 +113,7 @@ struct AskRequest:Identifiable {
         let paths=rules.filter { $0.value=="ASK" }.map(\.key)
         if paths.isEmpty { model.command("tun",action); return }
         guard !resumed,!starting,worker==nil else { model.status="Stop manual ASK first"; return }
-        start { [weak self,weak model] bridge in
+        start(guarded:action=="guard") { [weak self,weak model] bridge in
             guard let self,let model,rules==model.applicationRules,
                   (action=="guard")==model.requestGuard,!model.busy else { self?.stop(); return }
             model.command("tun",action,bridge,acceptBridge:{ [weak self] key in
@@ -128,13 +128,13 @@ struct AskRequest:Identifiable {
             if !model.busy { self.stop() }
         }
     }
-    func start(prepare:((String)->Void)?=nil) {
+    func start(guarded:Bool=false,prepare:((String)->Void)?=nil) {
         guard !resumed,worker==nil,let script=Bundle.main.path(forResource:"first_request",ofType:"py") else { return }
         let task=Process(),commands=Pipe(),events=Pipe()
         task.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
         transparent=prepare != nil
         prepared=prepare
-        task.arguments=["-I","-B",script]+(transparent ? ["--transparent"] : [])
+        task.arguments=["-I","-B",script]+(transparent ? ["--transparent"] : [])+(guarded ? ["--guarded"] : [])
         task.standardInput=commands
         task.standardOutput=events
         task.standardError=FileHandle.nullDevice

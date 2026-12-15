@@ -23,8 +23,14 @@ async def address(r,normalize):
     return host,int.from_bytes(raw,'big'),kind+addr+raw
 
 async def frame(r,dest,normalize):
-    if (await address(r,normalize))[2]!=dest: raise ValueError()
-    size=int.from_bytes(await r.readexactly(2),'big')
+    # Destination was normalized in handshake. Require the exact wire address.
+    if dest[0]==3:
+        if (await address(r,normalize))[2]!=dest: raise ValueError()
+        size=int.from_bytes(await r.readexactly(2),'big')
+    else:
+        header=await r.readexactly(len(dest)+2)
+        if header[:-2]!=dest: raise ValueError()
+        size=int.from_bytes(header[-2:],'big')
     if size+len(dest)+3>65507 or await r.readexactly(2)!=b'\r\n': raise ValueError()
     return await r.readexactly(size)
 

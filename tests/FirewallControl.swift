@@ -12,6 +12,7 @@ import Darwin
         if !resumed {
             child.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
             child.arguments=["-IBu",args[1],"worker","--transparent"]
+            if soak { child.arguments?.append("--guarded") }
             child.standardInput=input
             child.standardOutput=events
             try child.run()
@@ -46,9 +47,20 @@ import Darwin
                     try report("\(msg["port"]!) \(msg["pin"]!) \(child.processIdentifier)")
                     guard let config=readLine() else { return }
                     try reply(Data(config.utf8))
+                    if soak {
+                        DispatchQueue.global().async {
+                            if readLine()=="stop" {
+                                try? input.fileHandleForWriting.write(contentsOf:Data("{\"stop\":true}\n".utf8))
+                            }
+                        }
+                    }
+                case "coreReady": try report("coreReady "+String((msg["pid"] as! NSNumber).intValue))
                 case "offline": try report("offline")
                 case "armed":
-                    if soak { try report("armed"); recording=true }
+                    if soak {
+                        if !recording { try report("armed"); recording=true }
+                        try report("watcher "+String((msg["watcher"] as! NSNumber).intValue))
+                    }
                     if recording { try report("handler "+String((msg["handler"] as! NSNumber).intValue)) }
                     if !soak { try report("armed") }
                 case "ask":

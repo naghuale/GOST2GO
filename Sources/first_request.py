@@ -205,8 +205,19 @@ async def main(restart=None):
         soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
         if soft<4096 and (hard==resource.RLIM_INFINITY or hard>=4096):
             resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
-        context,pin=await asyncio.get_running_loop().run_in_executor(None,transparent_ask.identity)
-        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),HOST,0,
+        options=dict(host=HOST,port=0)
+        if '--watcher' in sys.argv:
+            import socket
+            files,pin=json.loads(await reader.readline())
+            context=transparent_ask.load(files)
+            options=dict(sock=socket.socket(fileno=int(sys.argv[sys.argv.index('--watcher')+1])))
+            restart=None
+        elif '--guarded' in sys.argv:
+            import ask_recovery
+            return await ask_recovery.supervise(reader,emit,restart)
+        else:
+            context,pin=await asyncio.to_thread(transparent_ask.identity)
+        server=await asyncio.start_server(lambda r,w:gate.handle(r,w,True),**options,
                                          ssl=context,ssl_handshake_timeout=4,limit=16384,backlog=128)
         async with server:
             try: await ask_watch.run(reader,gate,restart,server,pin)
