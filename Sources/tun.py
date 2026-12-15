@@ -51,6 +51,11 @@ def guarded_udp(config,port):
     # Preserve process exclusions, ASK and REJECT, including explicit proxy rules.
     rules=config['route']['rules']
     for rule in rules:
+        # A reused source port must not inherit a dormant pre-switch SOCKS
+        # association. Active QUIC flows refresh this idle timer on traffic.
+        if (rule.get('action')=='route-options' and rule.get('network')=='udp'
+                and rule.get('port')==443):
+            rule['udp_timeout']='3s'
         if rule.get('outbound')=='xray': rule['outbound']='handoff'
     config['route']['final']='handoff'
 

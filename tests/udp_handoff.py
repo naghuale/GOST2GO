@@ -47,6 +47,12 @@ async def main():
         assert [c.args[0] for c in out.write.call_args_list][-3:]==[greeting,tcp,b'request']
         assert writer.write.call_args.args==(reply+b'response',)
         out.write_eof.assert_called_once()
+    full=tun.full_config('1.1.1.1')
+    def idle():
+        return {r['port']:r['udp_timeout'] for r in full['route']['rules'] if 'udp_timeout' in r}
+    assert idle()=={53:'5s',443:'15s'}
+    tun.guarded_udp(full,29082)
+    assert idle()=={53:'5s',443:'3s'}
     config=dict(outbounds=[dict(type='socks',server='127.0.0.1',tag='xray')],route=dict(rules=[]))
     tun.application_rules(config,'{"/app/a":"REJECT","/app/b":"PROXY","/app/c":"ASK"}','en0',True,'12345:'+'A'*43+'=')
     tun.guarded_udp(config,29082)
