@@ -1,0 +1,174 @@
+"""Disposable macOS only. PF protects exactly the two fixture IPs."""
+import asyncio, json, os, select, socket, socketserver, subprocess, sys, threading, time
+from pathlib import Path
+from unittest.mock import patch
+src=Path(__file__).resolve().parents[1]/'Sources'
+sys.path.insert(0,str(src))
+import engine, tun
+
+if sys.argv[1:]==['worker','--transparent']:
+    import first_request
+    # The disposable Xray uses a fixture config, not an installed profile.
+    first_request.proxycheck.managed_pid=lambda *_: int(os.environ['LAB_XRAY'])
+    asyncio.run(first_request.main())
+    sys.exit()
+
+assert __debug__ and sys.platform=='darwin' and os.getuid()==0
+base=Path(sys.argv[1])
+assert str(base).endswith('/_temp/gost-lab') and sys.argv[2]=='naghuale/GOST2GO' and sys.argv[3].isdigit()
+from aioquic.quic.configuration import QuicConfiguration
+from aioquic.quic.connection import QuicConnection
+from aioquic.quic.events import HandshakeCompleted
+from aioquic.quic.packet import pull_quic_header
+from aioquic.buffer import Buffer
+ips=['192.0.2.42','2001:db8:1::42']
+tun.BASE=base
+tun.MARKER=base/'pending'
+cores=base/'Library/Application Support/GOST2GO'
+children=[]
+path=engine.identity(os.getpid())
+assert path.startswith('/')
+seen=[]
+def launch(args,**kw):
+    p=subprocess.Popen(args,**kw)
+    children.append(p)
+    return p
+def kill(p):
+    if p.poll() is None: p.kill()
+    p.wait(timeout=5)
+def read(p):
+    assert select.select([p.stdout],[],[],8)[0], 'controller event timeout'
+    line=p.stdout.readline().strip()
+    assert line, 'controller stopped'
+    return line
+def start(name,cfg):
+    dest=base/(name+'.json')
+    dest.write_text(json.dumps(cfg))
+    p=launch([cores/name/('1.14.9' if name=='sing-box' else '26.11.9')/name,'run','-c',dest],cwd=base)
+    time.sleep(.8)
+    assert p.poll() is None
+    return p
+def wait(check):
+    for _ in range(60):
+        if check(): return
+        time.sleep(.1)
+    raise AssertionError('state timeout')
+class TCP(socketserver.BaseRequestHandler):
+    def handle(self):
+        while data:=self.request.recv(4096):
+            seen.append('tcp')
+            self.request.sendall(data)
+class UDP(socketserver.BaseRequestHandler):
+    conns={}
+    def handle(self):
+        data,sock=self.request
+        if data==b'datagram':
+            seen.append('udp')
+            sock.sendto(data,self.client_address)
+            return
+        seen.append('quic')
+        if self.client_address not in self.conns:
+            head=pull_quic_header(Buffer(data=data))
+            self.conns[self.client_address]=QuicConnection(configuration=servercfg,original_destination_connection_id=head.destination_cid)
+        q=self.conns[self.client_address]
+        q.receive_datagram(data,self.client_address,time.monotonic())
+        for data,addr in q.datagrams_to_send(time.monotonic()): sock.sendto(data,addr)
+def datagram(ip,port,quic,allowed):
+    before=len(seen)
+    ok=False
+    with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as s:
+        s.settimeout(3 if allowed else .65)
+        s.connect((ip,port))
+        try:
+            if not quic:
+                s.send(b'datagram')
+                ok=s.recv(1024)==b'datagram'
+            else:
+                q=QuicConnection(configuration=clientcfg)
+                q.connect(s.getpeername(),time.monotonic())
+                for _ in range(10):
+                    for data,_ in q.datagrams_to_send(time.monotonic()): s.send(data)
+                    q.receive_datagram(s.recv(4096),s.getpeername(),time.monotonic())
+                    while ev:=q.next_event():
+                        if isinstance(ev,HandshakeCompleted): ok=True
+                    if ok: break
+        except (socket.timeout,ConnectionRefusedError,ConnectionResetError):
+            pass
+    print(ip,port,'QUIC' if quic else 'UDP',ok,'received',len(seen)-before)
+    assert ok==allowed and (allowed or len(seen)==before)
+def tcp(ip,port):
+    s=socket.create_connection((ip,port),timeout=7)
+    s.sendall(b'ping')
+    return s
+def closed(s):
+    try: return s.recv(16)==b''
+    except (ConnectionResetError,BrokenPipeError): return True
+def run(mode,x):
+    cfg=tun.full_config('1.1.1.1')
+    inbound=cfg['inbounds'][0]
+    inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
+    name=inbound['interface_name']
+    ask=mode in ('manual','silent')
+    if ask:
+        control=launch([base/'controller',Path(__file__).resolve(),mode,str(os.getpid())],stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,text=True,env={**os.environ,'LAB_XRAY':str(x.pid)})
+        port,pin,worker=read(control).split()
+        token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
+        control.stdin.write(json.dumps(dict(paths=[path],token=token))+'\n')
+        control.stdin.flush()
+        assert read(control)=='armed'
+    else:
+        tun.application_rules(cfg,json.dumps({path:mode}),'',True)
+    scoped='block drop out quick on ! '+name+' proto { tcp udp } from any to { '+', '.join(ips)+' }\n'
+    with patch.object(tun,'guard_rules',return_value=scoped): tun.arm_guard(name,'1.1.1.1','443')
+    sb=start('sing-box',cfg)
+    wait(lambda:all(tun.route_to(ip).get('interface')==name for ip in ips))
+    print(mode,'TUN and PF ready')
+    datagram(ips[0],8123,False,mode in ('PROXY','NO-QUIC'))
+    datagram(ips[1],443,True,mode=='PROXY')
+    if mode in ('NO-QUIC','PROXY'): datagram(ips[0],8443,True,mode=='PROXY')
+    if ask:
+        with tcp(ips[0],443) as active:
+            assert read(control)==('automatic' if mode=='silent' else 'manual')
+            assert active.recv(4)==b'ping'
+            print(mode,'verified PID and TCP echo')
+            before=len(seen)
+            with tcp(ips[1],9443) as pending:
+                assert read(control)==('automatic' if mode=='silent' else 'manual')
+                kill(control)
+                assert closed(pending) and closed(active)
+            wait(lambda:worker not in subprocess.check_output(['/bin/ps','-axo','pid='],text=True).split())
+            try:
+                with tcp(ips[0],443) as fresh: assert closed(fresh)
+            except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
+            datagram(ips[1],8123,False,False)
+            datagram(ips[0],443,True,False)
+            assert len(seen)==before
+            tun.inspect_guard()
+            print(mode,'SIGKILL: pending + established closed, fresh TCP/UDP/QUIC blocked')
+    kill(sb)
+    wait(lambda:routes()==original)
+    tun.release_guard()
+    print('PASS',mode)
+def routes(): return [tun.route_to(ip) for ip in ips]
+os.umask(0o077)
+original=routes()
+try:
+    subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture.test',
+                    '-keyout','key','-out','cert'],cwd=base,check=True,stderr=subprocess.DEVNULL)
+    servercfg=QuicConfiguration(is_client=False,alpn_protocols=['fixture'])
+    servercfg.load_cert_chain(str(base/'cert'),str(base/'key'))
+    clientcfg=QuicConfiguration(is_client=True,alpn_protocols=['fixture'],server_name='fixture.test')
+    clientcfg.load_verify_locations(str(base/'cert'))
+    t=socketserver.ThreadingTCPServer(('127.0.0.1',0),TCP)
+    u=socketserver.UDPServer(t.server_address,UDP)
+    for service in (t,u):threading.Thread(target=service.serve_forever,daemon=True).start()
+    x=start('xray',dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
+        settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
+        settings=dict(redirect='127.0.0.1:'+str(t.server_address[1])))]))
+    for mode in ('PROXY','manual','silent','TCP-ONLY','NO-QUIC'): run(mode,x)
+finally:
+    for child in reversed(children):kill(child)
+    tun.release_guard()
+    wait(lambda:routes()==original)
+    print('PASS cleanup')

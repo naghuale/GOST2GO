@@ -1,0 +1,29 @@
+name: Firewall 2.0 isolated macOS
+on:
+  push:
+    branches: [lab/beta-2.0]
+    paths: [tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+permissions:
+  contents: read
+jobs:
+  crash:
+    runs-on: macos-15
+    if: github.repository == 'naghuale/GOST2GO'
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Pinned fixtures
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/quic-env"
+          "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aioquic==1.2.0
+          export HOME="$RUNNER_TEMP/gost-lab"
+          mkdir "$HOME"
+          /usr/bin/python3 -IB tools/ci_cores.py
+          swiftc -parse-as-library Sources/FirewallIdentity.swift Sources/AskPolicy.swift tests/FirewallControl.swift -o "$HOME/controller"
+      - name: Two-address PF and TUN
+        if: runner.environment == 'github-hosted'
+        run: sudo -n "$RUNNER_TEMP/quic-env/bin/python" -IBu tests/firewall_tun.py "$RUNNER_TEMP/gost-lab" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"

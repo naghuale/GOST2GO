@@ -77,9 +77,19 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
     for path,action in apps.items():
         if (not path.startswith('/') or path.startswith('//') or str(Path(path))!=path
                 or '..' in Path(path).parts or not path.isprintable() or len(path.encode())>1024
-                or Path(path).name in ('','xray','xray-mtls','sing-box') or action not in ('PROXY','DIRECT','REJECT','ASK')):
+                or Path(path).name in ('','xray','xray-mtls','sing-box') or action not in ('PROXY','DIRECT','REJECT','ASK','TCP-ONLY','NO-QUIC')):
             raise ValueError('Invalid application rule')
-        if action=='ASK':
+        if action=='TCP-ONLY':
+            rules.append(dict(process_path=[path],network='udp',action='reject'))
+            rules.append(dict(process_path=[path],network='tcp',action='route',outbound='xray'))
+        elif action=='NO-QUIC':
+            # Cover UDP/443 even when the QUIC handshake cannot be classified.
+            selector=dict(process_path=[path],network='udp')
+            rules.append(dict(**selector,port=443,action='reject'))
+            rules.append(dict(**selector,action='sniff',sniffer=['quic'],timeout='300ms'))
+            rules.append(dict(**selector,protocol=['quic'],action='reject'))
+            rules.append(dict(process_path=[path],action='route',outbound='xray'))
+        elif action=='ASK':
             user=hashlib.sha256(path.encode()).hexdigest()
             tag='ask-'+user[:24]
             config['outbounds'].append(dict(type='http',tag=tag,server='127.0.0.1',server_port=int(port),
@@ -103,6 +113,9 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
         # Without a process path an ASK client must not silently take the default exit.
         rules.append(dict(process_path_regex=['^/'],action='route',outbound='xray'))
         rules.append(dict(network=['tcp','udp'],action='reject'))
+    elif any(a in ('TCP-ONLY','NO-QUIC') for a in apps.values()):
+        rules.append(dict(process_path_regex=['^/'],network='udp',action='route',outbound='xray'))
+        rules.append(dict(network='udp',action='reject'))
     return token
 
 def route_to(ip):

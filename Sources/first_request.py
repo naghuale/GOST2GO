@@ -22,6 +22,35 @@ def owner(listener,port):
         raise ValueError()
     return pid,path
 
+def matching_processes(data,path,ip,port):
+    matches=set()
+    pid=None
+    for line in data.splitlines():
+        if line.startswith('p'):
+            pid=int(line[1:]) if line[1:].isdigit() else None
+        elif pid and line.startswith('n') and '->' in line:
+            host,_,number=line.split('->',1)[1].rpartition(':')
+            if number!=str(port): continue
+            try:
+                if ipaddress.ip_address(host.strip('[]'))!=ip: continue
+            except ValueError:
+                continue
+            if engine.identity(pid)==path: matches.add(pid)
+    return matches
+
+def tun_owner(path,host,port):
+    # CONNECT has no source port. A collision must never select an arbitrary PID.
+    try:
+        ip=ipaddress.ip_address(host)
+        data=subprocess.check_output(['/usr/sbin/lsof','-nP','-a','-u',str(os.getuid()),
+            f'-iTCP:{port}','-sTCP:ESTABLISHED,SYN_SENT','-Fpn'],stderr=subprocess.DEVNULL,
+            text=True,timeout=2)
+        candidates=matching_processes(data,path,ip,port)
+        if len(candidates)==1: return candidates.pop()
+    except (ValueError,OSError,subprocess.SubprocessError):
+        pass
+    return 0
+
 def normalize(raw):
     name=raw.decode('ascii').lower().removesuffix('.')
     if len(name)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part)
@@ -102,8 +131,8 @@ class Gate:
         try:
             loop=asyncio.get_running_loop()
             if transparent:
-                pid=0
                 path,host,port,packet=await asyncio.wait_for(transparent_ask.connect(reader,self.auth,normalize),5)
+                pid=await loop.run_in_executor(None,tun_owner,path,host,port)
             else:
                 host,port,packet=await asyncio.wait_for(request(reader,writer),5)
                 listener=writer.get_extra_info('sockname')[1]
@@ -115,6 +144,8 @@ class Gate:
                     return
                 self.pending[key]=asyncio.create_task(self.decide(key,pid))
             if not await asyncio.shield(self.pending[key]) or reader.at_eof():
+                return
+            if transparent and pid and await loop.run_in_executor(None,tun_owner,path,host,port)!=pid:
                 return
             if not transparent and await loop.run_in_executor(None,owner,listener,peer)!=(pid,path):
                 return
@@ -164,6 +195,9 @@ async def main():
         while True:
             line=await reader.readline()
             if not line:
+                server.close()
+                for connection in tuple(gate.clients): connection.close()
+                for pending in tuple(gate.pending.values()): pending.cancel()
                 return
             msg=json.loads(line)
             if 'paths' in msg and not gate.auth and '--transparent' in sys.argv:
