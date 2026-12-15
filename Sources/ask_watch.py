@@ -16,11 +16,11 @@ class Admission:
         self.pipe=pipe
         self.ready.set()
 
-    def detach(self):
+    def detach(self,replay):
         self.ready.clear()
         self.pipe=None
         for future in self.pending.values():
-            if not future.done(): future.set_result(None)
+            if not future.done(): future.set_result(None if replay else False)
 
     async def authorize(self,path,host,port,network):
         while True:
@@ -75,6 +75,7 @@ async def handler(reader,gate,owner):
 
 async def close_flows(gate):
     gate.online=False
+    for writer in tuple(gate.clients): writer.transport.abort()
     tasks=list(gate.handlers)
     for task in tasks: task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
@@ -127,7 +128,8 @@ async def run(commands,gate,restart,server,pin):
                         emit(event)
                     outgoing=asyncio.create_task(proc.stdout.readline())
         finally:
-            broker.detach()
+            if lost: gate.online=False
+            broker.detach(not lost)
             incoming.cancel()
             outgoing.cancel()
             await asyncio.gather(incoming,outgoing,return_exceptions=True)
@@ -136,7 +138,9 @@ async def run(commands,gate,restart,server,pin):
                 except ProcessLookupError: pass
             await proc.wait()
         if lost:
+            print('ASK controller lost, closing streams',file=sys.stderr)
             await close_flows(gate)
+            print('ASK streams closed',file=sys.stderr)
             if not restart or relaunches>=3: return
             if controller and controller.returncode is None:
                 try: await asyncio.wait_for(controller.wait(),2)
@@ -145,12 +149,14 @@ async def run(commands,gate,restart,server,pin):
             relaunches+=1
             controller=await asyncio.create_subprocess_exec(*restart,stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL)
+            print('ASK controller relaunched',file=sys.stderr)
             commands=controller.stdout
             def emit(msg):
                 write(controller.stdin,msg)
             gate.emit=emit
             emit(dict(event='recover',denies=denies))
             if await asyncio.wait_for(commands.readline(),15)!=b'resume\n': return
+            print('ASK controller resumed',file=sys.stderr)
         else:
             emit(dict(event='offline'))
             if retries>=3: return
