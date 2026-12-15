@@ -33,10 +33,19 @@ def job():
     return engine.domain+'/'+engine.label('xray')
 
 def lab_pid():
+    # Match the 2.5 fixture's per-flow executable check. Refresh from launchd on PID changes.
+    previous=getattr(lab_pid,'cached',0)
+    if previous and engine.identity(previous)==str(engine.ROOT/'xray/26.11.9/xray'):
+        return previous
     info=engine.call('/bin/launchctl','print',job(),timeout=3)
     pid=int(re.search(r'(?m)^\s*pid = (\d+)\s*$',info).group(1))
     assert engine.identity(pid)==str(engine.ROOT/'xray/26.11.9/xray')
+    lab_pid.cached=pid
     return pid
+
+def unload():
+    engine.call('/bin/launchctl','bootout',job())
+    wait(lambda:subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode!=0)
 
 def boot():
     cfg=runtime(json.loads((cores/'xray.json').read_bytes()))
@@ -61,7 +70,7 @@ def smart():
     with (cores/'lock').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
         profile_switch.switch(cores,selected,True,lambda raw:validate(raw),probe,
-                              lambda:engine.call('/bin/launchctl','bootout',job()),boot)
+                              unload,boot)
     print('SMART selected',selected,'launchd PID',lab_pid())
 
 def validate(raw):
@@ -156,8 +165,8 @@ class UDP(socketserver.BaseRequestHandler):
             seen.append(data)
             sock.sendto(data,self.client_address)
             return
-        seen.append('quic')
         head=pull_quic_header(Buffer(data=data),host_cid_length=8)
+        seen.append(('quic',head.destination_cid))
         q=self.conns.get(head.destination_cid)
         if q is None:
             if len(data)<1200: return
@@ -185,6 +194,8 @@ def datagram(ip,port,quic,allowed,probe=False):
             else:
                 q=QuicConnection(configuration=clientcfg)
                 q.connect(s.getpeername(),time.monotonic())
+                marker=('quic',q.original_destination_connection_id)
+                if not allowed: forbidden.add(marker)
                 for _ in range(10):
                     for data,_ in q.datagrams_to_send(time.monotonic()): s.send(data)
                     q.receive_datagram(s.recv(4096),s.getpeername(),time.monotonic())
@@ -194,8 +205,8 @@ def datagram(ip,port,quic,allowed,probe=False):
         except (socket.timeout,ConnectionRefusedError,ConnectionResetError):
             pass
     delta=seen[before:]
-    hits=delta.count('quic' if quic else marker)
-    if not probe: print(ip,port,'QUIC' if quic else 'UDP',ok,'matched',hits,'other QUIC',0 if quic else delta.count('quic'))
+    hits=delta.count(marker)
+    if not probe: print(ip,port,'QUIC' if quic else 'UDP',ok,'matched',hits,'background',len(delta)-hits)
     assert not forbidden.intersection(seen), 'forbidden UDP payload reached receiver'
     if probe: return ok
     assert ok==allowed and (hits>0)==allowed
@@ -391,7 +402,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
             with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as d:
                 d.sendto(marker,(ip,8124))
     all_samples=[]
-    sessions=[Session(ips[0],8443),Session(ips[1],443)]
+    sessions=[]
     end=float('inf')
     since=None
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -406,6 +417,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
                     flows=list(pool.map(open_flow,range(count)))
                 print(mode,fault,'established TCP',len(flows),'refill ms',round((time.monotonic()-since)*1000) if since else 0)
                 if not jobs:
+                    sessions=[Session(ips[0],8443),Session(ips[1],443)]
                     for q in sessions: assert q.exchange(6)
                     jobs=[pool.submit(continuous,q) for q in sessions]
                 samples=[]
@@ -485,6 +497,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
     control.stdin.write('stop\n')
     control.stdin.flush()
     control.wait(timeout=8)
+    wait(lambda:not engine.identity(int(worker)))
 
 
 def run(mode,x):
@@ -656,10 +669,11 @@ try:
         for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
 finally:
     for child in reversed(children):kill(child)
-    if own_job:
-        subprocess.run(['/bin/launchctl','bootout',job()],capture_output=True)
-        assert subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode!=0
-    tun.release_guard()
-    wait(lambda:routes()==original)
+    try:
+        if own_job and subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode==0:
+            unload()
+    finally:
+        tun.release_guard()
+        wait(lambda:routes()==original)
     assert not forbidden.intersection(seen)
-    print('PASS cleanup, zero forbidden UDP payloads')
+    print('PASS cleanup, zero forbidden UDP or QUIC probes')
