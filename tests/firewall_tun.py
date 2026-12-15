@@ -1,4 +1,5 @@
 """Disposable macOS only. PF protects exactly the two fixture IPs."""
+import concurrent.futures
 import asyncio, json, os, select, socket, socketserver, subprocess, sys, threading, time
 from pathlib import Path
 from unittest.mock import patch
@@ -105,6 +106,7 @@ def closed(s):
     except (ConnectionResetError,BrokenPipeError): return True
 def run(mode,x):
     cfg=tun.full_config('1.1.1.1')
+    cfg['log']['level']='debug'
     inbound=cfg['inbounds'][0]
     inbound['route_address']=[ips[0]+'/32',ips[1]+'/128']
     name=inbound['interface_name']
@@ -128,15 +130,21 @@ def run(mode,x):
     datagram(ips[1],443,True,mode=='PROXY')
     if mode in ('NO-QUIC','PROXY'): datagram(ips[0],8443,True,mode=='PROXY')
     if ask:
-        with tcp(ips[0],443) as active:
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            opening=pool.submit(tcp,ips[0],443)
             assert read(control)==('automatic' if mode=='silent' else 'manual')
+            active=opening.result()
             assert active.recv(4)==b'ping'
             print(mode,'verified PID and TCP echo')
             before=len(seen)
-            with tcp(ips[1],9443) as pending:
+            pending=pool.submit(tcp,ips[1],9443)
+            try:
                 assert read(control)==('automatic' if mode=='silent' else 'manual')
                 kill(control)
-                assert closed(pending) and closed(active)
+                try: assert closed(pending.result())
+                except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError): pass
+                assert closed(active)
+            finally: active.close()
             wait(lambda:worker not in subprocess.check_output(['/bin/ps','-axo','pid='],text=True).split())
             try:
                 with tcp(ips[0],443) as fresh: assert closed(fresh)
