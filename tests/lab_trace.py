@@ -5,6 +5,7 @@ class Trace:
     def __init__(self, iface, expression, marker):
         self.events=collections.defaultdict(list)
         self.tuples={}
+        self.times={}
         self.ids=[set(),set()]
         self.echo=[set(),set()]
         self.error=None
@@ -36,6 +37,19 @@ class Trace:
                         if pos<0: continue
                         ident=int.from_bytes(packet[pos+8:pos+10],'big')
                         reply=packet[pos+10:pos+11] in (b'A',b'B')
+                    # Track only synthetic IDs. Compare the reverse four-tuple
+                    # on the TUN, without publishing addresses or raw packets.
+                    if header[20:24]==bytes(4) and len(packet)>=32:
+                        ip=packet[4:]
+                        version=ip[0]>>4
+                        if version in (4,6):
+                            start,width,off=(12,4,4*(ip[0]&15)) if version==4 else (8,16,40)
+                            src=(ip[start:start+width],ip[off:off+2])
+                            dst=(ip[start+width:start+2*width],ip[off+2:off+4])
+                            self.tuples[ident,reply]=(dst,src) if reply else (src,dst)
+                    sec,frac=struct.unpack('<II',rec[:8])
+                    divisor=1e9 if header[:4]==bytes.fromhex('4d3cb2a1') else 1e6
+                    self.times.setdefault((ident,reply),sec+frac/divisor)
                     events=self.events[ident]
                     if len(events)<8: events.append('R' if reply else 'Q')
                     elif len(events)==8: events.append('+')

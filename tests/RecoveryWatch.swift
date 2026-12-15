@@ -93,7 +93,10 @@ private struct LabScope: View {
             if integrated, let reading = meter.rates.last, reading.time != prior {
                 prior = reading.time
                 if sessions.last != reading.session {
-                    precondition(meter.rates.current == nil)
+                    if meter.rates.current != nil {
+                        precondition(reading.relay != nil && !sessions.isEmpty)
+                        print("SMART continuous relay across PID")
+                    }
                     if !sessions.isEmpty { precondition(!meter.rates.history.isEmpty) }
                     baselineTime = Double(reading.time) / 1e9
                     sessions.append(reading.session)

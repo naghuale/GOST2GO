@@ -255,6 +255,16 @@ def experiment():
         for ident,events in tunnel.events.items():
             paths[''.join(events),''.join(relay.events[ident]),''.join(echo.events[ident])]+=1
         print('TRACE TUN SOCKS endpoint',paths.most_common(15))
+        wrong=[]
+        slow=[]
+        for ident in tunnel.events:
+            if (ident,False) in tunnel.tuples and (ident,True) in tunnel.tuples:
+                if tunnel.tuples[ident,False]!=tunnel.tuples[ident,True]:
+                    wrong.append(ident)
+            if (ident,False) in tunnel.times and (ident,True) in tunnel.times:
+                delay=tunnel.times[ident,True]-tunnel.times[ident,False]
+                if delay>=.75: slow.append((ident,round(delay,3)))
+        print('TUN mismatched replies',len(wrong),wrong[:10],'late replies',len(slow),slow[:10])
         if tunnel.events: assert paths['QR','QQRR','QR']>100
         print('PF and route checks',samples)
         kill(sb)
@@ -262,7 +272,7 @@ def experiment():
         probe('after TUN loss',fallback,True)
         tun.stop(True)
         probe('recovery',fallback,False)
-        assert samples>10
+        assert samples>10 and not wrong
         return {}
     x=start(cores/'xray/26.11.9/xray',xc)
     if fault_load:

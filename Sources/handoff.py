@@ -95,6 +95,7 @@ class Handoff:
         self.exits={}
         self.leases={}
         self.bytes=dict(rx=0,tx=0)
+        self.epoch=secrets.token_hex(16)
         self.closed=deque(maxlen=12)
         self.burst=0.0
         self.max_late=0.0
@@ -122,7 +123,7 @@ class Handoff:
                 continue
             delay=.05
             try:
-                engine.save(STATS,dict(self.bytes,pid=os.getpid(),stamp=time.time(),burst=self.burst,maxLate=self.max_late))
+                engine.save(STATS,dict(self.bytes,epoch=self.epoch,pid=os.getpid(),stamp=time.time(),burst=self.burst,maxLate=self.max_late))
             except OSError:
                 pass
             for key,exit in list(self.exits.items()):

@@ -125,12 +125,11 @@ extension ControlModel {
             retarget()
             // Never overlap subprocesses or replay missed ticks after wake.
             let fast = smart && (changing || clock.now < burstEnd)
-            // The first sample of a new PID only establishes a baseline.
-            // Shorten the two serial waits around handover, including a missed
-            // sample while the old StatsService socket is closing.
+            // Allow the 200 ms relay publisher to advance between reads.
+            // Retry promptly when StatsService has no usable sample.
             let transition = smart && (model.connection.phase == .reconnecting ||
                 (fast && (sample == nil || rates.current == nil)))
-            let cadence: Duration = transition ? .milliseconds(180) : fast ? .milliseconds(350) : smart ? .milliseconds(800) : .seconds(2)
+            let cadence: Duration = transition ? .milliseconds(250) : fast ? .milliseconds(350) : smart ? .milliseconds(650) : .seconds(2)
             let rest: Duration = transition ? .milliseconds(30) : fast ? .milliseconds(80) : .milliseconds(150)
             try? await clock.sleep(until:max(started.advanced(by:cadence),clock.now.advanced(by:rest)))
         }

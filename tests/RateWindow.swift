@@ -37,6 +37,26 @@ import Foundation
         precondition(rates.current == nil && rates.last == nil)
         sample(207,20000,20000)
         precondition(rates.current == nil)
+        var smart = Rates()
+        func reading(_ ms: UInt64, _ pid: String, _ total: UInt64, _ relay: UInt64, _ epoch: String = "a") -> Reading {
+            Reading(session:pid,time:ms*1_000_000,rx:total,tx:total,canProbe:false,
+                    relay:.init(epoch:epoch,rx:relay,tx:relay))
+        }
+        smart.record(reading(0,"1",900,100))
+        smart.record(reading(500,"1",1000,150))
+        let segment = smart.current!.segment
+        smart.record(reading(1000,"2",210,200))
+        precondition(smart.current?.rx == 100 && smart.current?.segment == segment)
+        smart.record(nil)
+        precondition(smart.current == nil)
+        smart.record(reading(2000,"3",310,300))
+        precondition(smart.current?.tx == 100 && smart.current?.segment == segment)
+        smart.record(reading(2500,"4",410,400,"b"))
+        precondition(smart.current == nil)
+        smart.record(reading(5000,"5",510,500,"b"))
+        precondition(smart.current == nil)
+        for i in 1...600 { smart.record(reading(5000+UInt64(i)*250,"5",510,500,"b")) }
+        precondition(smart.history.last!.recorded-smart.history.first!.recorded >= Speed.window)
         print("PASS idle totals, constant scrolling, irregular samples, window clipping and reset")
     }
 }

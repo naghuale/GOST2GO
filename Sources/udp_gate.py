@@ -12,6 +12,7 @@ MARKER=Path('/private/var/run/local.gost2go.guard')
 
 # Shared leases overlap. Only a pending switch waits for this drain budget.
 DRAIN_SECONDS=.2
+UDP_DRAIN_SECONDS=.35
 
 async def copy_stream(source,destination,backend,direction):
     while True:
@@ -81,8 +82,9 @@ async def negotiate(reader,writer,ends,backend=None):
         if reply[:4]!=b'\x05\x00\x00\x01' or reply[4:8] not in (bytes(4),b'\x7f\0\0\1'): return
         writer.write(reply)
         await writer.drain()
-        # Leave time for the first local packet to enter the new association.
-        await asyncio.sleep(DRAIN_SECONDS)
+        # Keep the shared lease through the first round trip. A 200 ms
+        # lease was shorter than measured QUIC echoes during handover.
+        await asyncio.sleep(UDP_DRAIN_SECONDS)
     return core
 
 async def serve(port=0,listener=None):
