@@ -154,7 +154,9 @@ def routes(): return [tun.route_to(ip) for ip in ips]
 os.umask(0o077)
 original=routes()
 try:
-    subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=fixture.test',
+    (base/'cert.cnf').write_text('[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n'
+        '[dn]\nCN=fixture.test\n[ext]\nsubjectAltName=DNS:fixture.test\nextendedKeyUsage=serverAuth\n')
+    subprocess.run(['/usr/bin/openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-config','cert.cnf',
                     '-keyout','key','-out','cert'],cwd=base,check=True,stderr=subprocess.DEVNULL)
     servercfg=QuicConfiguration(is_client=False,alpn_protocols=['fixture'])
     servercfg.load_cert_chain(str(base/'cert'),str(base/'key'))
