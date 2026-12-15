@@ -2,20 +2,11 @@ import SwiftUI
 import AppKit
 import Darwin
 
-struct AskTarget:Codable,Hashable {
-    let path,host:String
-    let port:Int
-    var address:String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
-    var name:String { URL(fileURLWithPath:path).lastPathComponent }
-}
-struct AskRule:Codable {
-    let target:AskTarget
-    let allow:Bool
-}
 struct AskRequest:Identifiable {
     let id:String
     let target:AskTarget
     let pid:Int32
+    var identity:FirewallIdentity? = nil
     let date=Date()
     var row:TrafficRow {
         TrafficRow(key:id,site:nil,client:ClientProcess(pid:pid,name:target.name,executable:target.path),
@@ -41,8 +32,11 @@ struct AskRequest:Identifiable {
     }
     @Published private(set) var transparent=false
     private var prepared:((String)->Void)?
+    private var checking=Set<String>()
     private var worker:Process?
     private var input:FileHandle?
+    @Published private(set) var temporary=[SessionDecision]()
+    func clearTemporary() { temporary=[] }
     private var panel:NSPanel?
     init() {
         if let raw=UserDefaults.standard.data(forKey:Self.key),
@@ -116,6 +110,8 @@ struct AskRequest:Identifiable {
         input=nil
         ready=false
         starting=false
+        checking.removeAll()
+        temporary=[]
         waiting=[]
         panel?.orderOut(nil)
         panel=nil
@@ -137,6 +133,7 @@ struct AskRequest:Identifiable {
         if msg.event==(transparent ? "armed" : "ready") { ready=true; starting=false; return }
         guard let id=msg.id else { return }
         if msg.event=="closed" {
+            checking.remove(id)
             let first=waiting.first?.id==id
             waiting.removeAll{$0.id==id}
             if first { present() }
@@ -144,15 +141,46 @@ struct AskRequest:Identifiable {
         }
         guard msg.event=="ask",let path=msg.path,let host=msg.host,let port=msg.port,let pid=msg.pid else { return }
         let target=AskTarget(path:path,host:host,port:port)
-        if let rule=saved.first(where:{$0.target==target}) { send(id,rule.allow); return }
-        waiting.append(AskRequest(id:id,target:target,pid:pid))
-        if waiting.count==1 { present() }
+        let request=AskRequest(id:id,target:target,pid:pid)
+        checking.insert(id)
+        Task { [weak self] in
+            let identity=await Task.detached(priority:.userInitiated) {
+                FirewallIdentity.read(pid:pid,path:path)
+            }.value
+            guard let self,self.checking.remove(id) != nil else { return }
+            if pid>0 && identity==nil { self.send(id,false); return }
+            var item=request
+            item.identity=identity
+            if let answer=AskPolicy.resolve(target,pin:identity?.pin,saved:self.saved,temporary:self.temporary) {
+                self.send(id,answer)
+                return
+            }
+            self.waiting.append(item)
+            if self.waiting.count==1 { self.present() }
+        }
     }
-    func decide(_ request:AskRequest,allow:Bool,remember:Bool) {
-        guard waiting.first?.id==request.id,Date().timeIntervalSince(request.date)<25 else { return }
-        if remember {
+    func decide(_ request:AskRequest,allow:Bool,duration:AskDuration,scope:AskScope) {
+        guard waiting.first?.id==request.id,checking.insert(request.id).inserted else { return }
+        Task { [weak self] in
+            let current=await Task.detached(priority:.userInitiated) {
+                FirewallIdentity.read(pid:request.pid,path:request.target.path)
+            }.value
+            guard let self,self.checking.remove(request.id) != nil,self.waiting.first?.id==request.id else { return }
+            guard current==request.identity,Date().timeIntervalSince(request.date)<25 else {
+                self.send(request.id,false)
+                return
+            }
+            self.finish(request,allow:allow,duration:allow && current?.pin==nil ? .once : duration,scope:scope)
+        }
+    }
+    private func finish(_ request:AskRequest,allow:Bool,duration:AskDuration,scope:AskScope) {
+        if duration == .session {
+            temporary.removeAll { $0.scope==scope && scope.matches($0.target,request.target) }
+            temporary.append(SessionDecision(target:request.target,scope:scope,allow:allow,pin:request.identity?.pin))
+        }
+        if duration == .always {
             saved.removeAll{$0.target==request.target}
-            saved.append(AskRule(target:request.target,allow:allow))
+            saved.append(AskRule(target:request.target,allow:allow,pin:request.identity?.pin))
         }
         send(request.id,allow)
         waiting.removeFirst()
@@ -182,36 +210,78 @@ struct AskRequest:Identifiable {
     }
 }
 
-private final class RememberChoice:ObservableObject {
-    @Published var checked=false
-}
-private struct LiveAskCard:View {
+struct LiveAskCard:View {
+    @StateObject private var state=LiveAskCardState()
     @ObservedObject var gate:FirstRequest
     let request:AskRequest
-    @StateObject private var choice=RememberChoice()
+    @AppStorage("ui.language") private var language="en"
+    private var ru:Bool { language=="ru" }
+    private var target:AskTarget { request.target }
+    private var processIcon:NSImage {
+        var url=URL(fileURLWithPath:target.path)
+        while url.pathComponents.count>1 {
+            if url.pathExtension=="app" { return NSWorkspace.shared.icon(forFile:url.path) }
+            url.deleteLastPathComponent()
+        }
+        return NSWorkspace.shared.icon(forFile:target.path)
+    }
+    private func answer(_ allow:Bool) {
+        gate.decide(request,allow:allow,duration:state.duration,scope:state.duration == .session ? state.scope : .exact)
+    }
     var body:some View {
-        VStack(alignment:.leading,spacing:12) {
+        VStack(alignment:.leading,spacing:13) {
             HStack {
-                Label("ASK · LIVE",systemImage:"exclamationmark.triangle.fill").foregroundStyle(NexusTheme.warning)
+                Image(nsImage:processIcon).resizable().frame(width:42,height:42)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(verbatim:target.name).font(.title2.bold()).lineLimit(1)
+                    Text(verbatim:"TCP → "+target.address).font(.body.monospaced().bold()).foregroundStyle(NexusTheme.accent)
+                        .lineLimit(2).truncationMode(.middle).help(target.address)
+                }
                 Spacer()
                 TimelineView(.periodic(from:.now,by:1)) { tick in
-                    Text(verbatim:"\(max(0,25-Int(tick.date.timeIntervalSince(request.date)))) s").monospacedDigit()
+                    Text(verbatim:"ASK · "+String(max(0,25-Int(tick.date.timeIntervalSince(request.date))))+(ru ? " с":" s"))
+                        .font(.headline.monospaced()).foregroundStyle(NexusTheme.warning)
                 }
             }
-            Text(uiText("First request")).font(.title2.bold())
-            Text(verbatim:request.pid>0 ? "\(request.target.name) · PID \(request.pid)" : request.target.name+" · Full TUN").font(.headline)
-            Text(verbatim:request.target.path).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle).help(request.target.path)
-            Text(verbatim:request.target.address).font(NexusTheme.metric).foregroundStyle(NexusTheme.accent).fixedSize(horizontal:false,vertical:true)
-            Text(uiText("No response blocks the request. Allow uses Xray routing.")).font(.caption).foregroundStyle(NexusTheme.muted)
-            Toggle(uiText("Remember this executable, host and port"),isOn:$choice.checked)
+            VStack(alignment:.leading,spacing:7) {
+                Text(verbatim:request.pid>0 ? "PID "+String(request.pid) : "Full TUN")
+                Text(verbatim:target.path).font(.caption.monospaced()).lineLimit(2).truncationMode(.middle).help(target.path)
+                if let identity=request.identity {
+                    Text(verbatim:identity.source.summary).foregroundStyle(identity.source.pin==nil ? NexusTheme.warning : NexusTheme.signal)
+                    if let parent=identity.parent {
+                        Text(verbatim:(ru ? "Родитель" : "Parent")+" · "+String(parent.pid)+" · "+parent.path)
+                            .lineLimit(1).truncationMode(.middle).help(parent.path)
+                        Text(verbatim:parent.summary).foregroundStyle(NexusTheme.muted)
+                    }
+                }
+                if request.identity?.pin==nil {
+                    Label(ru ? "Нет подтверждённой пары подписей. Разрешить можно только один раз." : "Signature pair unavailable. Allow once only.",systemImage:"exclamationmark.triangle")
+                        .foregroundStyle(NexusTheme.warning).font(.callout)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading).padding(12).nexusPanel()
+            Picker(ru ? "Срок" : "Duration",selection:$state.duration) {
+                Text(ru ? "Один раз" : "Once").tag(AskDuration.once)
+                Text(ru ? "До остановки ASK" : "Until ASK stops").tag(AskDuration.session)
+                Text(ru ? "Постоянно" : "Always").tag(AskDuration.always)
+            }.pickerStyle(.segmented).onChange(of:state.duration) { state.scope = .exact }
+            Picker(ru ? "Область" : "Scope",selection:$state.scope) {
+                ForEach(AskScope.allCases,id:\.self) { item in
+                    Text(verbatim:item.label(target,ru:ru)).lineLimit(1).truncationMode(.middle)
+                        .tag(item).disabled(state.duration != .session && item != .exact)
+                }
+            }.pickerStyle(.radioGroup).disabled(state.duration != .session)
+            Text(ru ? "Без ответа запрос блокируется. Разрешённый TCP проходит через правила Xray." : "No reply blocks the request. Allowed TCP follows Xray rules.")
+                .foregroundStyle(NexusTheme.muted).font(.caption).fixedSize(horizontal:false,vertical:true)
             HStack {
-                Button(uiText("Block")){ gate.decide(request,allow:false,remember:choice.checked) }
+                Button(role:.destructive) { answer(false) } label: { Label(ru ? "Запретить" : "Deny",systemImage:"nosign") }
                 Spacer()
-                Text(verbatim:"1 / \(gate.waiting.count)").font(NexusTheme.metric)
+                Text(verbatim:"1 / "+String(gate.waiting.count)).font(NexusTheme.metric)
                 Spacer()
-                Button(uiText("Allow")){ gate.decide(request,allow:true,remember:choice.checked) }
+                Button { answer(true) } label: { Label(request.identity?.pin==nil ? (ru ? "Разрешить один раз":"Allow once") : (ru ? "Разрешить":"Allow"),systemImage:"checkmark.shield") }.buttonStyle(CyberButton(kind:.primary))
             }.buttonStyle(CyberButton())
-        }.padding(20).frame(width:460).background(NexusTheme.canvas).foregroundStyle(NexusTheme.ink).preferredColorScheme(.dark)
+        }.padding(22).frame(width:540).background(NexusTheme.canvas)
+        .overlay(RoundedRectangle(cornerRadius:12).strokeBorder(NexusTheme.warning.opacity(0.7)).allowsHitTesting(false))
+        .foregroundStyle(NexusTheme.ink).tint(NexusTheme.accent).preferredColorScheme(.dark)
     }
 }
 
@@ -240,6 +310,9 @@ struct FirstRequestSettings:View {
             Text("Keep GOST2GO open. Stopping ASK disconnects its clients.").foregroundStyle(.orange)
             if gate.failed { Text("ASK stopped. Check the listener or restart Full TUN.").foregroundStyle(.orange) }
             if !gate.waiting.isEmpty { Button("ASK · LIVE"){ gate.present() } }
+            if !gate.temporary.isEmpty {
+                Button(InterfaceLanguage.code=="ru" ? "Сбросить временные решения ASK" : "Clear temporary ASK decisions") { gate.clearTemporary() }
+            }
             Text("Saved rules").font(.headline)
             ScrollView {
                 LazyVStack {
@@ -250,7 +323,7 @@ struct FirstRequestSettings:View {
                                 Text(verbatim:rule.target.address).font(NexusTheme.metric).textSelection(.enabled)
                             }
                             Spacer()
-                            Text(uiText(rule.allow ? "Allow" : "Block")).foregroundStyle(rule.allow ? NexusTheme.signal : NexusTheme.warning)
+                            Text(rule.allow && rule.pin==nil ? (InterfaceLanguage.code=="ru" ? "Нужно подтверждение":"Confirm again") : uiText(rule.allow ? "Allow" : "Block")).foregroundStyle(rule.allow ? NexusTheme.signal : NexusTheme.warning)
                             Button("Remove"){ gate.saved.removeAll{$0.target==rule.target} }
                         }.padding(8).nexusPanel()
                     }
@@ -258,4 +331,9 @@ struct FirstRequestSettings:View {
             }.frame(height:175)
         }.padding(20).frame(width:540).background(NexusTheme.canvas).foregroundStyle(NexusTheme.ink).buttonStyle(CyberButton()).preferredColorScheme(.dark)
     }
+}
+
+private final class LiveAskCardState:ObservableObject {
+    @Published var duration=AskDuration.once
+    @Published var scope=AskScope.exact
 }

@@ -1,0 +1,20 @@
+name: Application Firewall ASK
+on:
+  push:
+    branches: [lab/beta-2.0]
+    paths: [Sources/AskPolicy.swift, Sources/FirewallIdentity.swift, Sources/first_request.py, Sources/FirstRequest.swift, tests/FirewallLab.swift, tests/firewall_lab.py, .github/workflows/firewall.yml]
+permissions:
+  contents: read
+jobs:
+  ask:
+    if: github.repository == 'naghuale/GOST2GO'
+    runs-on: macos-15
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Native process checks and isolated TCP
+        run: |
+          swiftc -swift-version 5 -parse-as-library Sources/FirewallIdentity.swift Sources/AskPolicy.swift tests/FirewallLab.swift -o "$RUNNER_TEMP/firewall"
+          /usr/bin/python3 -IB tests/firewall_lab.py "$RUNNER_TEMP/firewall"

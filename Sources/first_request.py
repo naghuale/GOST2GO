@@ -82,7 +82,7 @@ class Gate:
         token=secrets.token_hex(16)
         result=asyncio.get_running_loop().create_future()
         self.waiting[token]=result
-        path,host,port=key
+        path,host,port,_=key
         try:
             self.emit(dict(event='ask',id=token,path=path,pid=pid,host=host,port=port))
             return await asyncio.wait_for(result,TIMEOUT)
@@ -109,7 +109,7 @@ class Gate:
                 listener=writer.get_extra_info('sockname')[1]
                 peer=writer.get_extra_info('peername')[1]
                 pid,path=await loop.run_in_executor(None,owner,listener,peer)
-            key=path,host,port
+            key=path,host,port,pid
             if key not in self.pending:
                 if len(self.pending)>=12:
                     return
