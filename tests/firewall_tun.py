@@ -432,8 +432,10 @@ def run(mode,x):
             wait(lambda:'handler ' in log.read_text())
             failure_soak(mode,log,worker,control,x,sb)
             if fault=='xray':
-                control.stdin.write('{"stop":true}\n')
-                control.stdin.flush()
+                # Controller reads stdin only during bootstrap. Stop its fixture child directly.
+                cmd=subprocess.check_output(['/bin/ps','-p',worker,'-o','ppid=,command='],text=True)
+                assert cmd.split()[0]==str(control.pid) and cmd.strip().endswith('firewall_tun.py worker --transparent')
+                os.kill(int(worker),15)
                 control.wait(timeout=5)
         else:
             decision='automatic' if mode=='silent' else 'manual'
