@@ -37,7 +37,7 @@ async def main():
         received.setdefault(int(data),clock())
 
     # Pin a single ICE socket on each side. Neither peer learns a direct candidate.
-    with patch('aioice.ice.get_host_addresses',return_value=['0.0.0.0']):
+    with patch('aioice.ice.get_host_addresses',return_value=[local]):
         await client.setLocalDescription(await client.createOffer())
     bridge, _=await loop.create_datagram_endpoint(Return,local_addr=(local,0))
     relay_port=bridge.get_extra_info('sockname')[1]
@@ -50,8 +50,28 @@ async def main():
     for port in sys.argv[1:]:
         transport,handler=await loop.create_datagram_endpoint(lambda:Exit(bridge,dest.port),local_addr=(local,int(port)))
         exits.append(handler)
-    await client.setRemoteDescription(signal(server.localDescription,peer_ip,3478))
-    await asyncio.wait_for(opened.wait(),15)
+    # A stable loopback candidate on each side, joined only through the TUN.
+    source=client.sctp.transport.transport.iceGatherer.getLocalCandidates()[0]
+    assert source.ip==local
+    front,tx=await loop.create_datagram_endpoint(Front,local_addr=(local,0))
+    uplink,rx=await loop.create_datagram_endpoint(Uplink,local_addr=('0.0.0.0',0))
+    tx.client=(local,source.port)
+    tx.uplink=uplink
+    rx.front=front
+    rx.client=tx.client
+    rx.checked=asyncio.Event()
+    for _ in range(10):
+        uplink.sendto(b'rtc-control',(peer_ip,3478))
+        await asyncio.sleep(.15)
+        if rx.checked.is_set(): break
+    print('CONTROL',rx.checked.is_set(),[e.count for e in exits],file=sys.stderr)
+    await client.setRemoteDescription(signal(server.localDescription,local,front.get_extra_info('sockname')[1]))
+    try:
+        await asyncio.wait_for(opened.wait(),15)
+    finally:
+        print('ICE/DTLS',[(p.iceConnectionState,p.sctp.transport.state) for p in (client,server)],
+              'tx/exits/return/rx',tx.count,[e.count for e in exits],Return.count,rx.count,file=sys.stderr)
+    assert rx.checked.is_set()
     print('OPEN')
     phase='baseline'
     start=clock()
@@ -89,10 +109,28 @@ async def main():
     await client.close()
     await server.close()
 
+class Front(asyncio.DatagramProtocol):
+    count=0
+    def datagram_received(self,data,addr):
+        if addr==self.client:
+            self.count+=1
+            self.uplink.sendto(data,(peer_ip,3478))
+
+class Uplink(asyncio.DatagramProtocol):
+    count=0
+    def datagram_received(self,data,addr):
+        if data==b'rtc-control':
+            self.checked.set()
+            return
+        self.count+=1
+        self.front.sendto(data,self.client)
+
 class Return(asyncio.DatagramProtocol):
+    count=0
     path=None
     def datagram_received(self,data,addr):
         if Return.path and addr==Return.path[2]:
+            Return.count+=1
             transport,peer,_=Return.path
             transport.sendto(data,peer)
 
@@ -102,6 +140,9 @@ class Exit(asyncio.DatagramProtocol):
     def connection_made(self,transport): self.transport=transport
     def datagram_received(self,data,addr):
         if data==b'privacy-sentinel': return
+        if data==b'rtc-control':
+            self.transport.sendto(data,addr)
+            return
         self.count+=1
         Return.path=self.transport,addr,self.dest
         self.bridge.sendto(data,self.dest)
