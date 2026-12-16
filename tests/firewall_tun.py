@@ -148,7 +148,8 @@ def read(p):
 def start(name,cfg):
     dest=base/(name+'.json')
     dest.write_text(json.dumps(cfg))
-    p=launch([cores/name/('1.14.9' if name=='sing-box' else '26.11.9')/name,'run','-c',dest],cwd=base)
+    p=launch([cores/name/('1.14.9' if name=='sing-box' else '26.11.9')/name,'run','-c',dest],cwd=base,
+        env={**os.environ,**(tun.ask_environment(cfg) if name=='sing-box' and fault else {})})
     time.sleep(.8)
     assert p.poll() is None
     return p
@@ -493,7 +494,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 if fault=='smart': smart()
                 else: os.kill(pid,9)
                 denied()
-                protected()
+                inspection=pool.submit(protected)
                 key='watcher' if fault=='watcher' else 'coreReady'
                 wait(lambda:last(key) not in (0,pid))
                 ready=round(1000*(time.monotonic()-since))
@@ -503,12 +504,13 @@ def recovery_soak(mode,log,worker,control,x,sb):
                         s.sendall(b'new!')
                         assert s.recv(4)==b'new!'
                 first=round(1000*(time.monotonic()-since))
+                inspection.result()
                 for q in sessions:
                     if jobs[sessions.index(q)].done(): jobs[sessions.index(q)].result()
                     wait(lambda:q.last_sent>since and q.last_echo>q.last_sent)
                 print('RECOVERY',mode,fault,'ready/TCP/QUIC cumulative ms',ready,first,round(1000*(time.monotonic()-since)))
                 if fault=='watcher':
-                    assert ready<=1000 and first<=1000
+                    watcher_ms=max(ready,first)
                 else:
                     assert lab_pid()==last('coreReady')!=pid
                 stop.set()
@@ -567,7 +569,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
     assert not forbidden.intersection(seen)
     protected()
     assert lab_pid()==last('coreReady')
-    assert all(max(q.gaps)<=1000 for q in sessions), 'QUIC echo gap exceeded 1 second'
+    assert watcher_ms<=1000 and all(max(q.gaps)<=1000 for q in sessions), 'Watcher/TCP or QUIC exceeded 1 second'
 
 
 def run(mode,x):

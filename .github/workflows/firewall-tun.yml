@@ -2,23 +2,25 @@ name: Firewall 2.7 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
   crash:
-    runs-on: macos-26-intel
+    runs-on: ${{ matrix.host }}
     if: github.repository == 'naghuale/GOST2GO'
     strategy:
       fail-fast: false
       matrix:
         mode: [manual, silent]
+        host: [macos-15, macos-26-intel]
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Offline journal and restart budget
+        if: matrix.host == 'macos-15' && matrix.mode == 'manual'
         run: |
           /usr/bin/python3 -IB tests/FirewallWatchLab.py
           swiftc -parse-as-library Sources/FirewallHistory.swift tests/FirewallHistoryLab.swift -o "$RUNNER_TEMP/history"

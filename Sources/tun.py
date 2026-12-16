@@ -59,6 +59,12 @@ def guarded_udp(config,port):
         if rule.get('outbound')=='xray': rule['outbound']='handoff'
     config['route']['final']='handoff'
 
+def ask_environment(config):
+    # Limit competing Go workers only for the local ASK bridge.
+    if any(o.get('tag','').startswith('ask-') for o in config.get('outbounds',[])):
+        return {'GOMAXPROCS':'2'}
+    return {}
+
 class ProcessReady:
     """Check sing-box's view of the TUN addresses without a packet on the uplink."""
     def __init__(self,config):
@@ -432,6 +438,7 @@ def main():
         subprocess.run([exe,'check','-c',cfg],check=True,timeout=15)
         job=folder/'job.plist'
         job.write_bytes(plistlib.dumps(dict(Label=LABEL,ProgramArguments=[str(exe),'run','-c',str(cfg)],
+            EnvironmentVariables=ask_environment(config) if action=='guard' else {},
             RunAtLoad=True,WorkingDirectory=str(folder),StandardErrorPath=str(folder/'error.log'))))
         if full:
             check_listener(process)
