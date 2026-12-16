@@ -2,7 +2,7 @@ name: Firewall 2.8 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/Rates.swift, tests/RateWindow.swift, Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [tests/privacy_ice.py, tests/PrivacyWebKit.swift, Sources/Rates.swift, tests/RateWindow.swift, Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [manual, silent]
+        mode: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Privacy 2.1:') && '["privacy"]' || '["manual","silent"]') }}
     timeout-minutes: 95
     steps:
       - name: Require Apple Silicon
@@ -38,6 +38,9 @@ jobs:
           mkdir "$HOME"
           /usr/bin/python3 -IB tools/ci_cores.py
           swiftc -parse-as-library Sources/SpeedHistory.swift tests/FirewallSmart.swift -o "$HOME/smart"
+          if [[ "${{ matrix.mode }}" == privacy ]]; then
+            swiftc -parse-as-library tests/PrivacyWebKit.swift -o "$HOME/webkit"
+          fi
           swiftc -parse-as-library Sources/FirewallIdentity.swift Sources/AskPolicy.swift tests/FirewallControl.swift -o "$HOME/controller"
       - name: Two-address PF and TUN
         if: runner.environment == 'github-hosted'

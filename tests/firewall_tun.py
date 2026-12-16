@@ -98,7 +98,11 @@ assert __debug__ and sys.platform=='darwin' and os.getuid()==0
 import resource
 count=int(sys.argv[4])
 fault=sys.argv[5] if len(sys.argv)>5 else None
-assert fault in (None,"manual","silent")
+assert fault in (None,"manual","silent","privacy")
+if fault=='privacy':
+    assert os.uname().machine=='arm64'
+    sys.path.insert(0,str(src.parent/'tests'))
+    import privacy_ice
 assert count in (216,500)
 soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE)
 if soft<4096: resource.setrlimit(resource.RLIMIT_NOFILE,(4096,hard))
@@ -183,6 +187,10 @@ class UDP(socketserver.BaseRequestHandler):
         with self.mutex: self.dispatch()
     def dispatch(self):
         data,sock=self.request
+        if fault=='privacy':
+            reply=privacy_ice.response(data,endpoints.index(self.server.server_address))
+            if reply: sock.sendto(reply,self.client_address)
+            return
         if data.startswith(b'datagram'):
             if data.startswith(b'datagram:stream:'):
                 origins[data]=self.client_address
@@ -829,7 +837,11 @@ try:
         assert subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode!=0
         own_job=True
         from types import SimpleNamespace
-        run(fault,SimpleNamespace(pid=boot()))
+        if fault=='privacy':
+            boot()
+            privacy_ice.check(sys.modules[__name__])
+        else:
+            run(fault,SimpleNamespace(pid=boot()))
     else:
         config=dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=19081,protocol='socks',
             settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
