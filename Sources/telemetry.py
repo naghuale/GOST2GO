@@ -120,12 +120,16 @@ def parse_response(result):
                 tlsMS=round(float(tls)*1000), **extra)
 
 
-def add_relay(data,pid):
+def add_relay(data,pid,*,standalone=False):
     # Guarded ASK and legacy handoff are mutually exclusive.
-    for name in ('ask-stats.json','handoff-stats.json'):
+    names=('ask-stats.json',) if standalone else ('ask-stats.json','handoff-stats.json')
+    for name in names:
         try:
             extra=json.loads((engine.ROOT/name).read_bytes())
-            if name=='ask-stats.json' and extra['core']!=pid: continue
+            if standalone:
+                import ask_recovery
+                if extra['guard']!=list(ask_recovery.marker()): continue
+            elif name=='ask-stats.json' and extra['core']!=pid: continue
             if not 0<=time.time()-extra['stamp']<2: continue
             if type(extra['pid']) is not int or extra['pid']<2: continue
             if not all(type(extra[k]) is int and 0<=extra[k]<2**63 for k in ('rx','tx')): continue
@@ -174,10 +178,31 @@ def read(expected_session=None, path=engine.ROOT/'session.json'):
     return dict(data, session=session, viaChain=via_chain)
 
 
+def relay_snapshot():
+    # Graph only. Never report core availability or run probes on this fallback.
+    data=dict(rx=0,tx=0,canProbe=False,viaChain=False)
+    add_relay(data,None,standalone=True)
+    if 'relay' not in data: raise ValueError('No live guarded relay')
+    data['session']='ask/'+data['relay']['epoch']
+    return data
+
+
+def chart_read():
+    try:
+        sample=read()
+    except (OSError,ValueError,TypeError,KeyError,IndexError,subprocess.SubprocessError):
+        return relay_snapshot()
+    if 'relay' not in sample:
+        # StatsService may become ready before the publisher adopts its PID.
+        try: return relay_snapshot()
+        except (ValueError,OSError): pass
+    return sample
+
+
 if __name__ == '__main__':
     try:
         if len(sys.argv) == 1:
-            print(json.dumps(read()))
+            print(json.dumps(chart_read()))
         elif sys.argv[1:] == ['health']:
             snapshot = read()
             if not snapshot['canProbe'] or snapshot['viaChain']:

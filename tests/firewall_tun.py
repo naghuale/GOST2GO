@@ -371,12 +371,33 @@ class Session:
                 return True
         return False
 
-def measure(pids,samples):
-    rows=subprocess.check_output(['/bin/ps','-axo','pid=,%cpu=,rss='],text=True,env={**os.environ,'LC_ALL':'C'})
-    data={int(pid):(float(cpu),int(rss)/1024) for pid,cpu,rss in map(str.split,rows.splitlines())}
-    current={name:data[pid] for name,pid in pids.items()}
-    current['sum']=tuple(map(sum,zip(*current.values())))
+def process_sample(pids):
+    rows=subprocess.check_output(['/bin/ps','-p',','.join(map(str,pids.values())),
+        '-o','pid=,%cpu=,rss='],text=True,env={**os.environ,'LC_ALL':'C'},timeout=5)
+    return {int(pid):(float(cpu),int(rss)/1024) for pid,cpu,rss in map(str.split,rows.splitlines())}
+
+def measure(pids,samples,last,missing,phase):
+    for attempt in range(3):
+        for role in ('watcher','handler'):
+            fresh=last(role)
+            if fresh and fresh!=pids[role]:
+                print('REPLACED',role,pids[role],fresh,flush=True)
+                pids[role]=fresh
+        try: data=process_sample(pids)
+        except (OSError,subprocess.SubprocessError): data={}
+        absent={role:pid for role,pid in pids.items() if pid not in data}
+        if not absent: break
+        if not attempt: print('RECHECK',phase,absent,flush=True)
+        time.sleep(.05)
+    if absent:
+        missing.update(absent)
+        print('MISSING',phase,absent,flush=True)
+    # Keep partial samples, but never treat absent processes as zero CPU/RSS.
+    current={name:data[pid] for name,pid in pids.items() if pid in data}
+    if not absent: current['sum']=tuple(map(sum,zip(*current.values())))
     samples.append(current)
+    print('RESOURCE',phase,json.dumps({k:[pids[k],cpu,round(rss,3)]
+          for k,(cpu,rss) in current.items() if k!='sum'},separators=(',',':')),flush=True)
 
 def check_tcp_after(flows):
     import selectors
@@ -396,6 +417,7 @@ def check_tcp_after(flows):
                 sel.unregister(key.fileobj)
                 closed_count+=1
     print('TCP closed',closed_count,'unanswered',len(flows)-closed_count)
+    assert closed_count==len(flows)
 
 def recovery_soak(mode,log,worker,control,x,sb):
     def last(key):
@@ -443,9 +465,12 @@ def recovery_soak(mode,log,worker,control,x,sb):
             data=None
             try:
                 core=last('coreReady') or initial_pid
-                if engine.identity(core)!=str(exe): raise ValueError()
                 sample=dict(rx=0,tx=0)
-                telemetry.add_relay(sample,core)
+                if engine.identity(core)==str(exe):
+                    telemetry.add_relay(sample,core)
+                if 'relay' not in sample:
+                    sample=telemetry.relay_snapshot()
+                    core=1  # Separate series, same verified relay epoch.
                 if 'relay' in sample:
                     assert sample['relay']['epoch']==epoch
                     data=(core,sample['rx'],sample['tx'])
@@ -471,6 +496,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
     # The TCP load generator and both QUIC clients share the fixture's GIL.
     sys.setswitchinterval(.001)
     all_samples=[]
+    missing={}
     sessions=[]
     end=float('inf')
     since=None
@@ -506,7 +532,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 tcp_job=pool.submit(pulses,deadline)
                 probe=None
                 while time.monotonic()<deadline:
-                    measure(pids,samples)
+                    measure(pids,samples,last,missing,fault)
                     if len(samples)%30==1:
                         protected()
                         if probe: probe.result()
@@ -514,7 +540,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
                         audits+=1
                         for task in jobs+[tcp_job]:
                             if task.done(): task.result()
-                        print('remaining',mode,fault,round(deadline-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2))
+                        print('remaining',mode,fault,round(deadline-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2) if 'sum' in samples[-1] else 'partial')
                     time.sleep(min(2,max(0,deadline-time.monotonic())))
                 rounds=tcp_job.result()
                 probe.result()
@@ -614,13 +640,15 @@ def recovery_soak(mode,log,worker,control,x,sb):
     assert decisions.count('TCP '+kind)>=count and decisions.count('QUIC '+kind)==2
     print('DENIED TCP UDP QUIC',*[decisions.count(net+' deny') for net in ('TCP','UDP','QUIC')])
     assert all(net+' deny' in decisions for net in ('TCP','UDP','QUIC'))
-    for key in all_samples[-1]:
-        cpu,rss=zip(*(s.get(key,(0,0)) for s in all_samples))
+    for key in sorted(set().union(*all_samples)):
+        cpu,rss=zip(*(s[key] for s in all_samples if key in s))
         print('METRIC',mode,key,'CPU avg/max RSS MiB avg/max',
               *(round(v,2) for v in (sum(cpu)/len(cpu),max(cpu),sum(rss)/len(rss),max(rss))))
     assert not forbidden.intersection(seen)
     protected()
     assert lab_pid()==last('coreReady')
+    print('RESOURCE coverage',sum('sum' in s for s in all_samples),len(all_samples))
+    assert not missing, ('Persistent PID loss',missing)
     assert watcher_ms<=1000 and all(max(q.gaps)<=1000 for q in sessions), 'Watcher/TCP or QUIC exceeded 1 second'
 
 

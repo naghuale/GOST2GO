@@ -2,7 +2,7 @@ name: Firewall 2.8 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/Rates.swift, tests/RateWindow.swift, Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,8 @@ jobs:
       - name: Offline journal and restart budget
         if: matrix.mode == 'manual'
         run: |
+          swiftc -parse-as-library Sources/Rates.swift tests/RateWindow.swift -o "$RUNNER_TEMP/rates"
+          "$RUNNER_TEMP/rates"
           /usr/bin/python3 -IB tests/FirewallWatchLab.py
           swiftc -parse-as-library Sources/FirewallHistory.swift tests/FirewallHistoryLab.swift -o "$RUNNER_TEMP/history"
           "$RUNNER_TEMP/history"

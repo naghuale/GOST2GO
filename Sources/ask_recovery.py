@@ -10,7 +10,7 @@ async def report(gate):
     epoch=secrets.token_hex(16)
     while True:
         if gate.route:
-            sample=dict(gate.totals,epoch=epoch,pid=os.getpid(),core=gate.session.pid,stamp=time.time())
+            sample=dict(gate.totals,epoch=epoch,pid=os.getpid(),core=gate.session.pid,guard=gate.session.guard,stamp=time.time())
             try: await asyncio.to_thread(engine.save,path,sample)
             except OSError: pass
         await asyncio.sleep(.5)

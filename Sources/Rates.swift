@@ -52,8 +52,9 @@ struct Rates {
     var current: Speed? { history.last?.segment == segment ? history.last : nil }
 
     mutating func interrupt() {
+        // A poll task may restart while the same guarded relay stays alive.
+        if let prior = last { beforeMiss = prior.relay == nil ? nil : prior }
         last = nil
-        beforeMiss = nil
         segment = UUID()
     }
 
@@ -78,11 +79,12 @@ struct Rates {
            b.rx >= a.rx, b.tx >= a.tx {
             rx = b.rx - a.rx
             tx = b.tx - a.tx
-        } else if (a.session != b.session || last == nil), seconds < 2.5,
+        } else if (a.session != b.session || last == nil),
+                  seconds < 2.5 || (last == nil && seconds <= 5),
                   let old = a.relay, let new = b.relay, old.epoch == new.epoch,
                   new.rx >= old.rx, new.tx >= old.tx,
                   new.rx > old.rx || new.tx > old.tx {
-            // Xray counters restart. Only the surviving TCP relay has a
+            // Xray counters restart. Only the surviving relay has a
             // measurable delta across the boundary. Do not invent UDP bytes.
             rx = new.rx - old.rx
             tx = new.tx - old.tx
