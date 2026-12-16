@@ -57,8 +57,8 @@ def check(lab):
     def web(index):
         code=subprocess.run(['/usr/bin/sudo','-n','-u',lab.username,'-H',str(lab.base/'webkit')],timeout=18).returncode
         print('WebKit srflx',code)
-        assert code in (11+index,3),'wrong WebKit exit or launch failure'
-        return code!=3
+        assert code==11+index,'missing or incorrect WebKit exit'
+        return code==11+index
     with sink:
         lab.wait(lambda:at(fallback))
         for ip in lab.ips: probe(ip)

@@ -39,7 +39,7 @@ jobs:
           /usr/bin/python3 -IB tools/ci_cores.py
           swiftc -parse-as-library Sources/SpeedHistory.swift tests/FirewallSmart.swift -o "$HOME/smart"
           if [[ "${{ matrix.mode }}" == privacy ]]; then
-            swiftc -parse-as-library tests/PrivacyWebKit.swift -o "$HOME/webkit"
+            swiftc -parse-as-library -D PRIVACY_ICE_FIXTURE Sources/PrivacyICE.swift tests/PrivacyWebKit.swift -o "$HOME/webkit"
           fi
           swiftc -parse-as-library Sources/FirewallIdentity.swift Sources/AskPolicy.swift tests/FirewallControl.swift -o "$HOME/controller"
       - name: Two-address PF and TUN
