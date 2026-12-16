@@ -43,9 +43,10 @@ async def handshake(r,first,auth,normalize):
     data=await frame(r,dest,normalize)
     return (*owner,host,port,dest,data)
 
-async def associate(remote,control,normalize):
-    control.write(b'\x05\x01\x00')
-    if await remote.readexactly(2)!=b'\x05\x00': raise ValueError()
+async def associate(remote,control,normalize,authenticated=False):
+    if not authenticated:
+        control.write(b'\x05\x01\x00')
+        if await remote.readexactly(2)!=b'\x05\x00': raise ValueError()
     control.write(b'\x05\x03\x00\x01'+bytes(6))
     if await remote.readexactly(3)!=b'\x05\x00\x00': raise ValueError()
     ip,port,_=await address(remote,normalize)
@@ -63,14 +64,18 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
             if session:
                 await asyncio.wait_for(gate.watching.wait(),5)
                 changed=session.changed
-            expected=await asyncio.to_thread(gate.verify)
-            if not expected or (session and expected!=session.pid): raise ValueError()
-            remote,control=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',gate.upstream),3)
+            route=getattr(gate,'route',None) if session else None
+            if route:
+                remote,control=await route.stream()
+            else:
+                expected=await asyncio.to_thread(gate.verify)
+                if not expected or (session and expected!=session.pid): raise ValueError()
+                remote,control=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',gate.upstream),3)
             tasks=[]
             sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
             try:
-                peer=await asyncio.wait_for(associate(remote,control,normalize),3)
-                if await asyncio.to_thread(gate.verify)!=expected: raise ValueError()
+                peer=await asyncio.wait_for(associate(remote,control,normalize,bool(route)),3)
+                if not route and await asyncio.to_thread(gate.verify)!=expected: raise ValueError()
                 sock.setblocking(False)
                 sock.connect(peer)
                 async def send():
@@ -91,6 +96,7 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                         w.write(dest+len(payload).to_bytes(2,'big')+b'\r\n'+payload)
                         await w.drain()
                 tasks=[asyncio.create_task(c) for c in (send(),receive(),remote.read(1))]
+                if route: tasks.append(asyncio.create_task(changed.wait()))
                 done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                 if not session or w.is_closing() or r.at_eof(): return
                 if tasks[0] in done and not isinstance(tasks[0].exception(),OSError): return
@@ -98,6 +104,7 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                 for task in tasks: task.cancel()
                 sock.close()
                 control.close()
+                if route: route.release()
                 await asyncio.gather(*tasks,return_exceptions=True)
             await asyncio.wait_for(changed.wait(),12)
     finally:

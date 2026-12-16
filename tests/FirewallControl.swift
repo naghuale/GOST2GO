@@ -9,6 +9,7 @@ import Darwin
         let resumed=args.last=="--resume-ask"
         let soak=ProcessInfo.processInfo.environment["LAB_SOAK"]=="1"
         var recording=resumed
+        var route=[String:Int]()
         if !resumed {
             child.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
             child.arguments=["-IBu",args[1],"worker","--transparent"]
@@ -54,13 +55,22 @@ import Darwin
                             }
                         }
                     }
+                case "routeReady":
+                    for key in ["exitPID","keeper"] {
+                        route[key]=(msg[key] as! NSNumber).intValue
+                        if recording { try report(key+" "+String(route[key]!)) }
+                    }
                 case "watcherReady":
                     if recording { try report("watcher "+String((msg["watcher"] as! NSNumber).intValue)) }
                 case "coreReady": try report("coreReady "+String((msg["pid"] as! NSNumber).intValue))
                 case "offline": try report("offline")
                 case "armed":
                     if soak {
-                        if !recording { try report("armed"); recording=true }
+                        if !recording {
+                            try report("armed")
+                            recording=true
+                            for (key,value) in route { try report(key+" "+String(value)) }
+                        }
                         try report("watcher "+String((msg["watcher"] as! NSNumber).intValue))
                     }
                     if recording { try report("handler "+String((msg["handler"] as! NSNumber).intValue)) }

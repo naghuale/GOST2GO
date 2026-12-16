@@ -1,8 +1,8 @@
-name: Firewall 2.6 isolated macOS
+name: Firewall 2.7 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:

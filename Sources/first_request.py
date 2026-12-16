@@ -90,7 +90,8 @@ async def pump(reader,writer):
                 writer.close()
             return
         writer.write(chunk)
-        await writer.drain()
+        if writer.transport.get_write_buffer_size() or writer.is_closing():
+            await writer.drain()
 
 class Gate:
     def __init__(self,emit,upstream=UPSTREAM,verify=None):
@@ -131,6 +132,7 @@ class Gate:
         self.handlers.add(asyncio.current_task())
         network="TCP"
         upstream=None
+        lease=None
         streams=[]
         started=False
         try:
@@ -163,15 +165,21 @@ class Gate:
             if network!='TCP':
                 await ask_datagram.relay(self,reader,writer,dest,data,normalize,network=='QUIC')
                 return
-            expected=await loop.run_in_executor(None,self.verify)
-            if not expected:
-                return
-            remote,upstream=await asyncio.wait_for(asyncio.open_connection(HOST,self.upstream),3)
-            upstream.write(bytes([5,1,0]))
-            if await asyncio.wait_for(remote.readexactly(2),3)!=bytes([5,0]):
-                return
-            if await loop.run_in_executor(None,self.verify)!=expected:
-                return
+            route=getattr(self,'route',None)
+            if route:
+                if not self.watching.is_set(): return
+                remote,upstream=await route.stream()
+                lease=route
+            else:
+                expected=await loop.run_in_executor(None,self.verify)
+                if not expected:
+                    return
+                remote,upstream=await asyncio.wait_for(asyncio.open_connection(HOST,self.upstream),3)
+                upstream.write(bytes([5,1,0]))
+                if await asyncio.wait_for(remote.readexactly(2),3)!=bytes([5,0]):
+                    return
+                if await loop.run_in_executor(None,self.verify)!=expected:
+                    return
             upstream.write(packet)
             if transparent:
                 await asyncio.wait_for(transparent_ask.accepted(remote),8)
@@ -186,6 +194,7 @@ class Gate:
                 task.cancel()
             if upstream:
                 upstream.close()
+            if lease: lease.release()
             if network=="TCP" and not started and not writer.is_closing():
                 writer.write(b'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n' if transparent else DENIED)
             writer.close()

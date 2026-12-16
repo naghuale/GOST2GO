@@ -92,14 +92,18 @@ class Session:
                 if failures>3: raise RuntimeError('Watcher budget exhausted')
                 continue
             previous=self.changed
+            original=self.config
             for _ in range(250):
                 try:
                     await asyncio.to_thread(self.recover)
                     break
                 except BlockingIOError: await asyncio.sleep(.04)
             else: raise TimeoutError('Manager busy')
-            self.changed=asyncio.Event()
-            previous.set()
+            if original!=self.config or not gate.route:
+                import ask_exit
+                await ask_exit.publish(gate)
+                self.changed=asyncio.Event()
+                previous.set()
             gate.emit(dict(event='coreReady',pid=self.pid))
 
 async def supervise(reader,gate,restart,server,pin):
@@ -109,6 +113,7 @@ async def supervise(reader,gate,restart,server,pin):
     try:
         await ask_watch.run(reader,gate,restart,server,pin)
     finally:
+        if getattr(gate,'route',None): gate.route.proc.stdin.close()
         if gate.monitor:
             gate.monitor.cancel()
             await asyncio.gather(gate.monitor,return_exceptions=True)

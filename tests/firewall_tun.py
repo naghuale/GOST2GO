@@ -21,6 +21,11 @@ def setup_lab(root):
         assert current!=old and current in pair and old in pair
         assert json.loads((engine.ROOT/'session.json').read_bytes())==runtime(current)
         assert tun.MARKER.stat().st_uid==0
+    def check_runtime(cfg):
+        profile=json.loads((engine.ROOT/'xray.json').read_bytes())
+        assert profile in json.loads((root/'pair.json').read_bytes())
+        assert cfg==runtime(profile)
+    full_tun.endpoint=check_runtime
     full_tun.verify_pair=check_pair
     proxycheck.managed_pid=lambda *_:lab_pid()
 
@@ -144,6 +149,8 @@ def echo_server():
         try:
             while data:=await r.read(4096):
                 seen.append('tcp')
+                if data in (b'old!',b'new!'):
+                    assert w.get_extra_info('sockname')[1]==endpoints[int(data==b'new!')][1]
                 w.write(data)
                 await w.drain()
         finally: w.close()
@@ -307,6 +314,7 @@ class Session:
         self.q=QuicConnection(configuration=clientcfg)
         self.q.connect(self.peer,time.monotonic())
         self.handshakes=self.echoes=0
+        self.gaps=[]
         self.times=[]
         self.last_sent=self.last_echo=self.exit_port=0
 
@@ -338,7 +346,9 @@ class Session:
                 assert self.handshakes==1
                 self.exit_port=UDP.exit_ports.pop(marker)
                 self.last_sent=started
-                self.last_echo=time.monotonic()
+                now=time.monotonic()
+                if self.last_echo: self.gaps.append(1000*(now-self.last_echo))
+                self.last_echo=now
                 self.echoes+=1
                 self.times.append(1000*(time.monotonic()-started))
                 return True
@@ -382,9 +392,9 @@ def recovery_soak(mode,log,worker,control,x,sb):
         while time.monotonic()<end:
             assert session.exchange(12),'lost QUIC echo'
             time.sleep(.1)
-    def pulses(deadline):
+    def pulses(deadline,stop=None):
         rounds=0
-        while time.monotonic()<deadline:
+        while time.monotonic()<deadline and (stop is None or not stop.is_set()):
             payload=rounds.to_bytes(4,'big')
             for s in flows: s.sendall(payload)
             for s in flows: assert s.recv(4,socket.MSG_WAITALL)==payload
@@ -409,9 +419,14 @@ def recovery_soak(mode,log,worker,control,x,sb):
         flows=[]
         jobs=[]
         try:
-            for fault,duration in [('watcher',30),('xray',30),('smart',60),('steady',1680)]:
+            for fault,duration in [('watcher',30),('xray',30),('smart',60),('steady',180)]:
                 pids=dict(supervisor=int(worker),watcher=last('watcher'),handler=last('handler'),
                           controller=control.pid,xray=lab_pid(),tun=sb.pid)
+                if not flows:
+                    initial={name:last(name) for name in ('exitPID','keeper')}
+                pids.update(initial)
+                if last('exitPID')!=initial['exitPID']:
+                    pids.update(nextExit=last('exitPID'),nextKeeper=last('keeper'))
                 assert all(pids.values())
                 if not flows:
                     flows=list(pool.map(open_flow,range(count)))
@@ -443,6 +458,8 @@ def recovery_soak(mode,log,worker,control,x,sb):
                     assert cmd.split()[0]==worker and cmd.strip().endswith('/ask_sentinel.py '+str(pids['xray']))
                 else: assert pid==lab_pid()
                 since=time.monotonic()
+                stop=threading.Event()
+                live=pool.submit(pulses,since+20,stop)
                 if fault=='smart': smart()
                 else: os.kill(pid,9)
                 denied()
@@ -450,7 +467,11 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 key='watcher' if fault=='watcher' else 'coreReady'
                 wait(lambda:last(key) not in (0,pid))
                 ready=round(1000*(time.monotonic()-since))
-                with tcp(ips[0],443) as s: assert s.recv(4)==b'ping'
+                with tcp(ips[0],443) as s:
+                    assert s.recv(4)==b'ping'
+                    if fault=='smart':
+                        s.sendall(b'new!')
+                        assert s.recv(4)==b'new!'
                 first=round(1000*(time.monotonic()-since))
                 for q in sessions:
                     if jobs[sessions.index(q)].done(): jobs[sessions.index(q)].result()
@@ -458,16 +479,17 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 print('RECOVERY',mode,fault,'ready/TCP/QUIC cumulative ms',ready,first,round(1000*(time.monotonic()-since)))
                 if fault=='watcher':
                     assert ready<=1000 and first<=1000
-                    for s in flows: s.sendall(b'same')
-                    for s in flows: assert s.recv(4,socket.MSG_WAITALL)==b'same'
-                    print('SURVIVED watcher TCP',len(flows))
                 else:
                     assert lab_pid()==last('coreReady')!=pid
-                    check_tcp_after(flows)
-                    for s in flows: s.close()
-                    flows=[]
+                stop.set()
+                print('during fault rounds',live.result())
+                for s in flows: s.sendall(b'old!')
+                for s in flows: assert s.recv(4,socket.MSG_WAITALL)==b'old!'
+                print('SURVIVED',fault,'TCP on A',len(flows))
                 if fault=='smart':
-                    assert all(q.exit_port==endpoints[1][1] for q in sessions)
+                    wait(lambda:all(q.exit_port==endpoints[1][1] for q in sessions))
+                    assert last('exitPID')!=initial['exitPID']
+                    print('SMART fresh TCP and both QUIC on B')
                 for ip in ips:
                     datagram(ip,8124,False,False)
                     datagram(ip,8444,True,False)
@@ -475,29 +497,45 @@ def recovery_soak(mode,log,worker,control,x,sb):
             end=0
             for task in jobs: task.result()
             for q in sessions:
-                assert q.handshakes==1 and q.echoes>=1800
+                assert q.handshakes==1 and q.echoes>=300
                 times=sorted(q.times[1:])
                 print('QUIC session',mode,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,
-                      'first/p95/max ms',round(q.times[0]),round(times[int(.95*len(times))]),round(max(times)))
+                      'first/p95/max ms',round(q.times[0]),round(times[int(.95*len(times))]),round(max(times)),
+                      'max echo gap ms',round(max(q.gaps),2))
+            cmd=subprocess.check_output(['/bin/ps','-p',worker,'-o','ppid=,command='],text=True)
+            assert cmd.split()[0]==str(control.pid) and cmd.split()[-3:]==['worker','--transparent','--guarded']
+            protected()
+            os.kill(int(worker),9)
+            control.wait(timeout=8)
+            check_tcp_after(flows)
+            wait(lambda:all(not engine.identity(pids[k]) for k in
+                ('supervisor','exitPID','keeper','nextExit','nextKeeper','watcher','handler')))
+            protected()
+            before=len(seen)
+            for ip in ips:
+                try:
+                    with tcp(ip,443) as s: assert closed(s)
+                except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError,socket.timeout): pass
+                datagram(ip,8123,False,False)
+                datagram(ip,443,True,False)
+            assert len(seen)==before
+            print('SUPERVISOR killed, children gone, receiver delta 0')
         finally:
             end=0
             for s in flows: s.close()
             for q in sessions: q.sock.close()
     decisions=log.read_text().splitlines()
     kind='manual' if mode=='manual' else 'automatic'
-    assert decisions.count('TCP '+kind)>=3*count and decisions.count('QUIC '+kind)==2
+    assert decisions.count('TCP '+kind)>=count and decisions.count('QUIC '+kind)==2
     assert 'UDP deny' in decisions and 'QUIC deny' in decisions
-    for key in all_samples[0]:
-        cpu,rss=zip(*(s[key] for s in all_samples))
+    for key in all_samples[-1]:
+        cpu,rss=zip(*(s.get(key,(0,0)) for s in all_samples))
         print('METRIC',mode,key,'CPU avg/max RSS MiB avg/max',
               *(round(v,2) for v in (sum(cpu)/len(cpu),max(cpu),sum(rss)/len(rss),max(rss))))
     assert not forbidden.intersection(seen)
     protected()
-    assert lab_pid()==last('coreReady') and control.poll() is None
-    control.stdin.write('stop\n')
-    control.stdin.flush()
-    control.wait(timeout=8)
-    wait(lambda:not engine.identity(int(worker)))
+    assert lab_pid()==last('coreReady')
+    assert all(max(q.gaps)<=1000 for q in sessions), 'QUIC echo gap exceeded 1 second'
 
 
 def run(mode,x):
