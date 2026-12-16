@@ -113,6 +113,7 @@ async def run(commands,gate,restart,server,pin):
         gate.session.changed=asyncio.Event()
         import ask_exit
         await ask_exit.publish(gate)
+        gate.report=asyncio.create_task(ask_recovery.report(gate))
         gate.monitor=asyncio.create_task(gate.session.monitor(gate))
     while True:
         proc=await asyncio.create_subprocess_exec(sys.executable,'-IBu',str(Path(sys.argv[0]).resolve()),
@@ -126,14 +127,18 @@ async def run(commands,gate,restart,server,pin):
                 tasks=[incoming,outgoing]
                 if guarded: tasks.append(gate.monitor)
                 done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
-                if guarded and gate.monitor in done: gate.monitor.result()
+                if guarded and gate.monitor in done:
+                    gate.monitor.result()
+                    return
                 if incoming in done:
                     line=incoming.result()
                     if not line:
                         lost=True
                         break
                     msg=json.loads(line)
-                    if msg.get('stop'): return
+                    if msg.get('stop'):
+                        if guarded: gate.stopping.set()
+                        return
                     if 'denies' in msg: denies=msg['denies']
                     if 'id' in msg: write(proc.stdin,dict(id=msg['id'],allow=msg.get('allow') is True))
                     incoming=asyncio.create_task(commands.readline())

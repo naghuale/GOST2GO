@@ -2,6 +2,19 @@
 import asyncio, fcntl, hashlib, json, os, stat, sys
 from pathlib import Path
 import engine, proxycheck, tun
+import secrets, threading, time, subprocess
+
+async def report(gate):
+    # Only private exits bypass the main StatsService. No flow identifiers.
+    path=engine.ROOT/'ask-stats.json'
+    epoch=secrets.token_hex(16)
+    while True:
+        if gate.route:
+            sample=dict(gate.totals,epoch=epoch,pid=os.getpid(),core=gate.session.pid,stamp=time.time())
+            try: await asyncio.to_thread(engine.save,path,sample)
+            except OSError: pass
+        await asyncio.sleep(.5)
+
 
 def marker():
     info=tun.MARKER.lstat()
@@ -37,9 +50,11 @@ class Session:
         if marker()!=self.guard or digest(self.path)!=self.config or digest(self.record)!=self.stamp:
             raise ValueError('Protected session changed')
 
-    def recover(self):
+    def recover(self,stopping):
         with (engine.ROOT/'lock').open('a') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            if stopping.is_set() or not self.path.exists() or not tun.MARKER.exists():
+                return False
             if marker()!=self.guard: raise ValueError('Guard changed')
             # Smart already started its own replacement under this same lock.
             if digest(self.path)!=self.config:
@@ -56,12 +71,18 @@ class Session:
             self.check()
             if engine.identity(self.pid) or digest(self.exe)!=self.binary or self.attempts>=3:
                 raise ValueError('Cannot restart core')
+            if stopping.is_set(): return False
             self.attempts+=1
             if self.direct:
                 engine.start_direct('xray',[str(self.exe),'run','-config',str(self.path)],self.exe)
                 self.stamp=digest(self.record)
             else:
-                engine.call('/bin/launchctl','kickstart',engine.domain+'/'+engine.label('xray'),timeout=5)
+                job=engine.domain+'/'+engine.label('xray')
+                # A bootout under the manager lock is intentional, never reload it.
+                state=subprocess.run(['/bin/launchctl','print',job],capture_output=True,timeout=3)
+                if state.returncode==113 or stopping.is_set(): return False
+                state.check_returncode()
+                engine.call('/bin/launchctl','kickstart',job,timeout=5)
             engine.wait_ready('xray',self.exe,json.loads(self.path.read_bytes()))
             self.pid=proxycheck.managed_pid('xray',19081)
             self.check()
@@ -95,7 +116,7 @@ class Session:
             original=self.config
             for _ in range(250):
                 try:
-                    await asyncio.to_thread(self.recover)
+                    if await asyncio.to_thread(self.recover,gate.stopping) is False: return
                     break
                 except BlockingIOError: await asyncio.sleep(.04)
             else: raise TimeoutError('Manager busy')
@@ -109,10 +130,16 @@ class Session:
 async def supervise(reader,gate,restart,server,pin):
     import ask_watch
     gate.watching=asyncio.Event()
-    gate.monitor=None
+    gate.monitor=gate.report=None
+    gate.stopping=threading.Event()
+    gate.totals=dict(rx=0,tx=0)
     try:
         await ask_watch.run(reader,gate,restart,server,pin)
     finally:
+        gate.stopping.set()
+        if gate.report:
+            gate.report.cancel()
+            await asyncio.gather(gate.report,return_exceptions=True)
         if getattr(gate,'route',None): gate.route.proc.stdin.close()
         if gate.monitor:
             gate.monitor.cancel()

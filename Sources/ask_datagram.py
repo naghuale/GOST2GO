@@ -90,6 +90,7 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                 if not route and await asyncio.to_thread(gate.verify)!=expected: raise ValueError()
                 sock.setblocking(False)
                 sock.connect(peer)
+                totals=gate.totals if route else None
                 async def send():
                     nonlocal pending,data
                     while True:
@@ -101,14 +102,20 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                             data=pending.result()
                             pending=None
                         payload,data=data,None
-                        await loop.sock_sendall(sock,prefix+payload)
-                async def receive(udp=sock):
+                        packet=prefix+payload
+                        try:
+                            if sock.send(packet)!=len(packet): raise ConnectionError()
+                        except (BlockingIOError,InterruptedError):
+                            await loop.sock_sendall(sock,packet)
+                        if totals is not None: totals['tx']+=len(payload)
+                async def receive(udp=sock,counts=totals):
                     while True:
                         raw=await loop.sock_recv(udp,65535)
                         if not raw.startswith(prefix): continue
                         payload=raw[len(prefix):]
                         w.write(dest+len(payload).to_bytes(2,'big')+b'\r\n'+payload)
-                        await w.drain()
+                        if counts is not None: counts['rx']+=len(payload)
+                        if w.transport.get_write_buffer_size() or w.is_closing(): await w.drain()
                 tasks=[asyncio.create_task(c) for c in (send(),receive(),remote.read(1))]
                 if route: tasks.append(asyncio.create_task(changed.wait()))
                 done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)

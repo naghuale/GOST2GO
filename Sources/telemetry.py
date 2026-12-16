@@ -120,6 +120,24 @@ def parse_response(result):
                 tlsMS=round(float(tls)*1000), **extra)
 
 
+def add_relay(data,pid):
+    # Guarded ASK and legacy handoff are mutually exclusive.
+    for name in ('ask-stats.json','handoff-stats.json'):
+        try:
+            extra=json.loads((engine.ROOT/name).read_bytes())
+            if name=='ask-stats.json' and extra['core']!=pid: continue
+            if not 0<=time.time()-extra['stamp']<2: continue
+            if type(extra['pid']) is not int or extra['pid']<2: continue
+            if not all(type(extra[k]) is int and 0<=extra[k]<2**63 for k in ('rx','tx')): continue
+            if not re.fullmatch('[0-9a-f]{32}',extra['epoch']): continue
+            os.kill(extra['pid'],0)
+            for k in ('rx','tx'): data[k]+=extra[k]
+            data['relay']={k:extra[k] for k in ('epoch','rx','tx')}
+            return
+        except (OSError,KeyError,ValueError,TypeError,OverflowError):
+            continue
+
+
 def read(expected_session=None, path=engine.ROOT/'session.json'):
     raw = path.read_text()
     cfg = json.loads(raw)
@@ -151,19 +169,7 @@ def read(expected_session=None, path=engine.ROOT/'session.json'):
             [exe, 'api', 'statsquery', '-s', address, '-t', '1', '-pattern', PREFIX],
             timeout=2, env={'NO_PROXY': '*'}, text=True)
         data = counters(json.loads(output))
-        try:
-            extra=json.loads((engine.ROOT/'handoff-stats.json').read_bytes())
-            if 0 <= time.time()-extra['stamp'] < 2:
-                if type(extra['pid']) is not int or extra['pid'] < 2:
-                    raise ValueError()
-                os.kill(extra['pid'],0)
-                if all(type(extra[key]) is int and 0<=extra[key]<2**63 for key in ('rx','tx')):
-                    for key in ('rx','tx'):
-                        data[key]+=extra[key]
-                    if re.fullmatch('[0-9a-f]{32}',extra.get('epoch','')):
-                        data['relay']={k:extra[k] for k in ('epoch','rx','tx')}
-        except (OSError,KeyError,ValueError,TypeError,OverflowError):
-            pass
+        add_relay(data,pid)
         data['canProbe'] = can_probe(cfg)
     return dict(data, session=session, viaChain=via_chain)
 

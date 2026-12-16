@@ -80,7 +80,7 @@ async def request(reader,writer):
         raise ValueError()
     return name,port,bytes([5,1,0,kind])+addr+raw
 
-async def pump(reader,writer):
+async def pump(reader,writer,totals=None,key=None):
     while True:
         chunk=await reader.read(65536)
         if not chunk:
@@ -90,6 +90,7 @@ async def pump(reader,writer):
                 writer.close()
             return
         writer.write(chunk)
+        if totals is not None: totals[key]+=len(chunk)
         if writer.transport.get_write_buffer_size() or writer.is_closing():
             await writer.drain()
 
@@ -185,7 +186,9 @@ class Gate:
                 await asyncio.wait_for(transparent_ask.accepted(remote),8)
                 writer.write(b'HTTP/1.1 200 Connection Established\r\n\r\n')
             started=True
-            streams=[asyncio.create_task(pump(reader,upstream)),asyncio.create_task(pump(remote,writer))]
+            totals=self.totals if lease else None
+            streams=[asyncio.create_task(pump(reader,upstream,totals,'tx')),
+                     asyncio.create_task(pump(remote,writer,totals,'rx'))]
             await asyncio.gather(*streams)
         except Exception:
             pass

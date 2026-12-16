@@ -114,6 +114,20 @@ tun.BASE=base
 tun.MARKER=base/'pending'
 cores=base/'Library/Application Support/GOST2GO'
 children=[]
+guard_control=None
+
+def stop_guard():
+    global guard_control
+    if not guard_control: return
+    control,worker=guard_control
+    if control.poll() is None:
+        control.stdin.write('stop\n')
+        control.stdin.flush()
+        control.wait(timeout=10)
+    wait(lambda:not engine.identity(int(worker)))
+    guard_control=None
+    print('STOP supervisor gone before launchd unload')
+
 path=engine.identity(os.getpid())
 assert path.startswith('/')
 seen=[]
@@ -411,6 +425,13 @@ def recovery_soak(mode,log,worker,control,x,sb):
             forbidden.add(marker)
             with socket.socket(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_DGRAM) as d:
                 d.sendto(marker,(ip,8124))
+    import telemetry
+    def totals():
+        data=dict(rx=11,tx=17)
+        telemetry.add_relay(data,lab_pid())
+        return data.get('relay',{})
+    # The TCP load generator and both QUIC clients share the fixture's GIL.
+    sys.setswitchinterval(.001)
     all_samples=[]
     sessions=[]
     end=float('inf')
@@ -430,6 +451,10 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 assert all(pids.values())
                 if not flows:
                     flows=list(pool.map(open_flow,range(count)))
+                wait(lambda:totals().get('rx',0)>=4*count)
+                baseline=totals()
+                if not sessions: epoch=baseline['epoch']
+                assert baseline['epoch']==epoch
                 print(mode,fault,'established TCP',len(flows),'refill ms',round((time.monotonic()-since)*1000) if since else 0)
                 if not jobs:
                     sessions=[Session(ips[0],8443),Session(ips[1],443)]
@@ -450,6 +475,10 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 print('LOAD',mode,fault,duration,'TCP rounds',rounds,'samples',len(samples),
                       'peak gaps so far',*[round(max(q.gaps)) for q in sessions])
                 assert rounds>=duration//3 and len(samples)>=duration//4
+                wait(lambda:all(totals().get(k,0)>=baseline[k]+4*count*rounds for k in ('rx','tx')))
+                current=totals()
+                assert current['epoch']==epoch
+                print('TRAFFIC',mode,fault,'RX TX',current['rx'],current['tx'])
                 all_samples.extend(samples)
                 protected()
                 if fault=='steady': break
@@ -510,6 +539,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
             os.kill(int(worker),9)
             control.wait(timeout=8)
             check_tcp_after(flows)
+            wait(lambda:not totals())
             wait(lambda:all(not engine.identity(pids[k]) for k in
                 ('supervisor','exitPID','keeper','nextExit','nextKeeper','watcher','handler')))
             protected()
@@ -541,6 +571,7 @@ def recovery_soak(mode,log,worker,control,x,sb):
 
 
 def run(mode,x):
+    global guard_control
     cfg=tun.full_config('1.1.1.1')
     cfg['log']['level']='debug' if mode=='NO-QUIC' else 'warn'
     inbound=cfg['inbounds'][0]
@@ -554,6 +585,7 @@ def run(mode,x):
         control=launch(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
             env={**os.environ,'LAB_FIXTURE':str(base),'LAB_SOAK':str(int(bool(fault))),'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
         port,pin,worker=read(control).split()
+        if fault: guard_control=control,worker
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
     else:
         tun.application_rules(cfg,json.dumps({path:mode}),'',True)
@@ -609,7 +641,22 @@ def run(mode,x):
         assert read(control)=='armed'
         if fault:
             wait(lambda:'handler ' in log.read_text())
-            recovery_soak(mode,log,worker,control,x,sb)
+            try:
+                recovery_soak(mode,log,worker,control,x,sb)
+            finally:
+                stop_guard()
+                # Exercise normal stop even after an assertion or injected SIGKILL.
+                if lab_pid():
+                    clean=launch(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
+                        env={**os.environ,'LAB_FIXTURE':str(base),'LAB_SOAK':'1','LAB_XRAY':str(lab_pid()),'LAB_RESTART':'null'})
+                    _,_,cleanup_pid=read(clean).split()
+                    guard_control=clean,cleanup_pid
+                    clean.stdin.write(json.dumps(dict(paths=[path],token=token))+'\n')
+                    clean.stdin.flush()
+                    assert read(clean)=='armed'
+                    stop_guard()
+                    assert clean.returncode==0
+                    print('PASS orderly supervisor shutdown')
         else:
             decision='automatic' if mode=='silent' else 'manual'
             for ip,num,is_quic,allow in [(ips[0],8124,False,False),(ips[1],8444,True,False),
@@ -708,12 +755,18 @@ try:
         x=start('xray',config)
         for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
 finally:
-    for child in reversed(children):kill(child)
     try:
-        if own_job and subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode==0:
-            unload()
+        try: stop_guard()
+        finally:
+            for child in reversed(children): kill(child)
     finally:
-        tun.release_guard()
-        wait(lambda:routes()==original)
+        try:
+            if own_job and subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode==0:
+                with (cores/'lock').open('a') as lock:
+                    fcntl.flock(lock,fcntl.LOCK_EX)
+                    unload()
+        finally:
+            tun.release_guard()
+            wait(lambda:routes()==original)
     assert not forbidden.intersection(seen)
     print('PASS cleanup, zero forbidden UDP or QUIC probes')
