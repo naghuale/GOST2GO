@@ -679,6 +679,12 @@ def run(mode,x):
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
     else:
         tun.application_rules(cfg,json.dumps({path:mode}),'',True)
+    if fault in ('manual','silent'):
+        # The fixture has no physical uplink. Track the actual relay interface
+        # so a runner default-interface refresh cannot reset all local flows.
+        assert not cfg['route'].get('auto_detect_interface')
+        cfg['route']['default_interface']='lo0'
+        print('SOAK relay interface lo0')
     ready=tun.ProcessReady(cfg)
     scoped='block drop out quick on ! '+name+' proto { tcp udp } from any to { '+', '.join(ips)+' }\n'
     with patch.object(tun,'guard_rules',return_value=scoped): tun.arm_guard(name,'1.1.1.1','443')
