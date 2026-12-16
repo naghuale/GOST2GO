@@ -69,6 +69,13 @@ def check(lab):
         phase('before TUN')
         sb=lab.start('sing-box',cfg)
         lab.wait(lambda:at(name))
+        if lab.fault=='rtc':
+            import rtc_monitor
+            sb=rtc_monitor.exercise(lab,sb,cfg,observe,at,name,fallback)
+            lab.kill(sb)
+            lab.wait(lambda:at(fallback))
+            phase('TUN offline')
+            return
         phase('A',0)
         a=web(0)
         stop=threading.Event()
