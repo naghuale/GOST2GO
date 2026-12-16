@@ -2,18 +2,21 @@
 import os, select, signal, socket, subprocess, threading, time
 from pathlib import Path
 
-def control(lab):
-    peer=lab.launch(['/usr/bin/sudo','-n','-u',lab.username,'-H',str(lab.base.parent/'rtc-env/bin/python'),
-                     '-IBu',str(Path(__file__).with_name('rtc_peer.py')),*[str(x[1]) for x in lab.endpoints]],
+def spawn(lab,mode):
+    return lab.launch(['/usr/bin/sudo','-n','-u',lab.username,'-H',str(lab.base.parent/'rtc-env/bin/python'),
+                     '-IBu',str(Path(__file__).with_name('rtc_peer.py')),mode,*[str(x[1]) for x in lab.endpoints]],
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
-    assert select.select([peer.stdout],[],[],25)[0]
-    assert peer.stdout.readline().strip()=='CONTROL_OPEN'
-    print('PASS loopback WebRTC echo; direct control socket closed')
-    return peer
 
-def exercise(lab,sb,cfg,observe,at,name,fallback,peer):
+def check_handshake(lab,mode):
+    peer=spawn(lab,mode)
+    peer.communicate(timeout=28)
+    assert peer.returncode==0,mode+' failed'
+    print('PASS',mode,'peer exited')
+
+def exercise(lab,sb,cfg,observe,at,name,fallback):
     lab.tun.inspect_guard()
     assert at(name)
+    peer=spawn(lab,'cold')
     def expect(word):
         assert select.select([peer.stdout],[],[],25)[0],'WebRTC peer timeout'
         line=peer.stdout.readline().strip()
@@ -46,7 +49,6 @@ def exercise(lab,sb,cfg,observe,at,name,fallback,peer):
     thread=threading.Thread(target=pulse,daemon=True)
     thread.start()
     try:
-        send('tunnel')
         expect('OPEN')
         time.sleep(3)
         assert not observe()
@@ -82,4 +84,8 @@ def exercise(lab,sb,cfg,observe,at,name,fallback,peer):
     assert not observe() and len(rounds)>300
     print('PASS dual-stack sentinel rounds',len(rounds),'fallback packets 0')
     assert 'CONTINUITY True' in output
+    lab.tun.inspect_guard()
+    assert at(name)
+    check_handshake(lab,'restored')
+    assert not observe(),'fallback on new handshake after TUN restart'
     return sb

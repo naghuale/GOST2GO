@@ -1,4 +1,4 @@
-"""One real, unordered WebRTC data channel. Loopback warmup, then only the TUN."""
+"""One real, unordered WebRTC data channel. Independent control and cold-start processes."""
 import asyncio, os, sys, time
 from unittest.mock import patch
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
@@ -20,6 +20,8 @@ def signal(desc,host,port):
 
 async def main():
     assert os.getuid()!=0 and os.uname().machine=='arm64'
+    mode=sys.argv[1]
+    assert mode in ('control','cold','restored') and len(sys.argv)==4
     loop=asyncio.get_running_loop()
     client,server=[RTCPeerConnection(RTCConfiguration(iceServers=[])) for _ in range(2)]
     dc=client.createDataChannel('privacy',ordered=False,maxRetransmits=0)
@@ -47,7 +49,7 @@ async def main():
     dest=server.sctp.transport.transport.iceGatherer.getLocalCandidates()[0]
     assert dest.ip==local
     exits=[]
-    for port in sys.argv[1:]:
+    for port in sys.argv[2:]:
         transport,handler=await loop.create_datagram_endpoint(lambda:Exit(bridge,dest.port),local_addr=(local,int(port)))
         exits.append(handler)
     # A stable loopback candidate on each side, joined only through the TUN.
@@ -57,7 +59,7 @@ async def main():
     uplink,rx=await loop.create_datagram_endpoint(Uplink,local_addr=('0.0.0.0',0))
     tx.client=(local,source.port)
     tx.uplink=uplink
-    tx.target=(local,int(sys.argv[1]))
+    tx.target=(local,int(sys.argv[2])) if mode=='control' else (peer_ip,3478)
     rx.front=front
     rx.client=tx.client
     rx.checked=asyncio.Event()
@@ -66,6 +68,7 @@ async def main():
         await asyncio.sleep(.15)
         if rx.checked.is_set(): break
     print('CONTROL',rx.checked.is_set(),[e.count for e in exits],file=sys.stderr)
+    started=clock()
     await client.setRemoteDescription(signal(server.localDescription,local,front.get_extra_info('sockname')[1]))
     try:
         await asyncio.wait_for(opened.wait(),15)
@@ -78,19 +81,16 @@ async def main():
         await asyncio.sleep(.035)
         if -1 in received: break
     assert -1 in received
-    # Retire the control socket before PF is armed. No direct fallback.
-    tx.target=None
-    uplink.close()
-    Return.path=None
-    print('CONTROL_OPEN')
-    assert (await loop.run_in_executor(None,sys.stdin.readline)).strip()=='tunnel'
-    uplink,rx=await loop.create_datagram_endpoint(Uplink,local_addr=('0.0.0.0',0))
-    rx.client=tx.client
-    rx.front=front
-    tx.uplink=uplink
-    for e in exits: e.count=0
+    expected=1 if mode=='restored' else 0
+    assert exits[expected].count and not exits[1-expected].count
+    assert len(channels)==1 and all(p.sctp.transport.state=='connected' for p in (client,server))
+    print('PASS handshake',mode,'through exit',expected,'first echo ms',
+          round(1000*(received[-1]-started)),file=sys.stderr)
+    if mode!='cold':
+        await client.close()
+        await server.close()
+        return
     received.clear()
-    tx.target=(peer_ip,3478)
     print('OPEN')
     phase='baseline'
     start=clock()
@@ -108,6 +108,10 @@ async def main():
         line=(await loop.run_in_executor(None,sys.stdin.readline)).strip()
         if not line or line=='end': break
         phase=line
+        if phase=='smart':
+            assert exits[0].count and not exits[1].count
+        else:
+            assert exits[1].count
         marks.append((phase,clock()))
         print('MARK',phase)
         print('EXIT_COUNTS',phase,[e.count for e in exits],file=sys.stderr)

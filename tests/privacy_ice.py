@@ -66,14 +66,14 @@ def check(lab):
         print('PASS fallback positive control IPv4+IPv6')
         if lab.fault=='rtc':
             import rtc_monitor
-            peer=rtc_monitor.control(lab)
+            rtc_monitor.check_handshake(lab,'control')
         with lab.patch.object(tun,'guard_rules',return_value=scoped):
             tun.arm_guard(name,'1.1.1.1,9.9.9.9','443,443')
         phase('before TUN')
         sb=lab.start('sing-box',cfg)
         lab.wait(lambda:at(name))
         if lab.fault=='rtc':
-            sb=rtc_monitor.exercise(lab,sb,cfg,observe,at,name,fallback,peer)
+            sb=rtc_monitor.exercise(lab,sb,cfg,observe,at,name,fallback)
             lab.kill(sb)
             lab.wait(lambda:at(fallback))
             phase('TUN offline')
