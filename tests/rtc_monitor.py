@@ -2,12 +2,18 @@
 import os, select, signal, socket, subprocess, threading, time
 from pathlib import Path
 
-def exercise(lab,sb,cfg,observe,at,name,fallback):
-    lab.tun.inspect_guard()
-    assert at(name)
+def control(lab):
     peer=lab.launch(['/usr/bin/sudo','-n','-u',lab.username,'-H',str(lab.base.parent/'rtc-env/bin/python'),
                      '-IBu',str(Path(__file__).with_name('rtc_peer.py')),*[str(x[1]) for x in lab.endpoints]],
                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+    assert select.select([peer.stdout],[],[],25)[0]
+    assert peer.stdout.readline().strip()=='CONTROL_OPEN'
+    print('PASS loopback WebRTC echo; direct control socket closed')
+    return peer
+
+def exercise(lab,sb,cfg,observe,at,name,fallback,peer):
+    lab.tun.inspect_guard()
+    assert at(name)
     def expect(word):
         assert select.select([peer.stdout],[],[],25)[0],'WebRTC peer timeout'
         line=peer.stdout.readline().strip()
@@ -40,6 +46,7 @@ def exercise(lab,sb,cfg,observe,at,name,fallback):
     thread=threading.Thread(target=pulse,daemon=True)
     thread.start()
     try:
+        send('tunnel')
         expect('OPEN')
         time.sleep(3)
         assert not observe()

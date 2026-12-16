@@ -37,7 +37,7 @@ jobs:
         run: |
           python -c "import platform; assert platform.machine() == 'arm64'"
           python -m venv "$RUNNER_TEMP/rtc-env"
-          "$RUNNER_TEMP/rtc-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aiortc==1.14.0 aioice==0.10.1
+          "$RUNNER_TEMP/rtc-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aiortc==1.14.0 aioice==0.10.1 pyOpenSSL==25.3.0 cryptography==46.0.5
       - name: Pinned fixtures
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

@@ -1,4 +1,4 @@
-"""One real, unordered WebRTC data channel. Only the two local exits forward to the peer."""
+"""One real, unordered WebRTC data channel. Loopback warmup, then only the TUN."""
 import asyncio, os, sys, time
 from unittest.mock import patch
 from aiortc import RTCConfiguration, RTCPeerConnection, RTCSessionDescription
@@ -57,11 +57,12 @@ async def main():
     uplink,rx=await loop.create_datagram_endpoint(Uplink,local_addr=('0.0.0.0',0))
     tx.client=(local,source.port)
     tx.uplink=uplink
+    tx.target=(local,int(sys.argv[1]))
     rx.front=front
     rx.client=tx.client
     rx.checked=asyncio.Event()
     for _ in range(10):
-        uplink.sendto(b'rtc-control',(peer_ip,3478))
+        uplink.sendto(b'rtc-control',tx.target)
         await asyncio.sleep(.15)
         if rx.checked.is_set(): break
     print('CONTROL',rx.checked.is_set(),[e.count for e in exits],file=sys.stderr)
@@ -72,6 +73,24 @@ async def main():
         print('ICE/DTLS',[(p.iceConnectionState,p.sctp.transport.state) for p in (client,server)],
               'tx/exits/return/rx',tx.count,[e.count for e in exits],Return.count,rx.count,file=sys.stderr)
     assert rx.checked.is_set()
+    dc.send('-1')
+    for _ in range(60):
+        await asyncio.sleep(.035)
+        if -1 in received: break
+    assert -1 in received
+    # Retire the control socket before PF is armed. No direct fallback.
+    tx.target=None
+    uplink.close()
+    Return.path=None
+    print('CONTROL_OPEN')
+    assert (await loop.run_in_executor(None,sys.stdin.readline)).strip()=='tunnel'
+    uplink,rx=await loop.create_datagram_endpoint(Uplink,local_addr=('0.0.0.0',0))
+    rx.client=tx.client
+    rx.front=front
+    tx.uplink=uplink
+    for e in exits: e.count=0
+    received.clear()
+    tx.target=(peer_ip,3478)
     print('OPEN')
     phase='baseline'
     start=clock()
@@ -91,6 +110,7 @@ async def main():
         phase=line
         marks.append((phase,clock()))
         print('MARK',phase)
+        print('EXIT_COUNTS',phase,[e.count for e in exits],file=sys.stderr)
     task.cancel()
     await asyncio.sleep(2)
     print('CHANNEL opens',len(channels),'state',dc.readyState,'exit_packets',[e.count for e in exits])
@@ -112,9 +132,9 @@ async def main():
 class Front(asyncio.DatagramProtocol):
     count=0
     def datagram_received(self,data,addr):
-        if addr==self.client:
+        if addr==self.client and self.target is not None:
             self.count+=1
-            self.uplink.sendto(data,(peer_ip,3478))
+            self.uplink.sendto(data,self.target)
 
 class Uplink(asyncio.DatagramProtocol):
     count=0

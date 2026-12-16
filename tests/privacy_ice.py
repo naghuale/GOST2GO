@@ -64,14 +64,16 @@ def check(lab):
         for ip in lab.ips: probe(ip)
         assert observe()==set(lab.ips),'sensor positive control'
         print('PASS fallback positive control IPv4+IPv6')
+        if lab.fault=='rtc':
+            import rtc_monitor
+            peer=rtc_monitor.control(lab)
         with lab.patch.object(tun,'guard_rules',return_value=scoped):
             tun.arm_guard(name,'1.1.1.1,9.9.9.9','443,443')
         phase('before TUN')
         sb=lab.start('sing-box',cfg)
         lab.wait(lambda:at(name))
         if lab.fault=='rtc':
-            import rtc_monitor
-            sb=rtc_monitor.exercise(lab,sb,cfg,observe,at,name,fallback)
+            sb=rtc_monitor.exercise(lab,sb,cfg,observe,at,name,fallback,peer)
             lab.kill(sb)
             lab.wait(lambda:at(fallback))
             phase('TUN offline')
