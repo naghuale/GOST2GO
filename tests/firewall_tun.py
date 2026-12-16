@@ -163,7 +163,9 @@ def echo_server():
     async def echo(r,w):
         try:
             while data:=await r.read(4096):
-                seen.append('tcp')
+                # Only denied probes begin with !. Keep the hour-long log bounded.
+                if data.startswith(b'!'): seen.append(b'!deny')
+                elif data==b'ping': seen.append('tcp')
                 if data in (b'old!',b'new!'):
                     assert w.get_extra_info('sockname')[1]==endpoints[int(data==b'new!')][1]
                 w.write(data)
@@ -431,6 +433,41 @@ def recovery_soak(mode,log,worker,control,x,sb):
         data=dict(rx=11,tx=17)
         telemetry.add_relay(data,lab_pid())
         return data.get('relay',{})
+    # Sample the private relay independently of PF inspections and fault injection.
+    # No addresses, file paths or relay secrets are logged.
+    finished=threading.Event()
+    def chart(start,epoch,initial_pid):
+        n=0
+        while not finished.is_set():
+            now=time.monotonic()
+            data=None
+            try:
+                core=last('coreReady') or initial_pid
+                if engine.identity(core)!=str(exe): raise ValueError()
+                sample=dict(rx=0,tx=0)
+                telemetry.add_relay(sample,core)
+                if 'relay' in sample:
+                    assert sample['relay']['epoch']==epoch
+                    data=(core,sample['rx'],sample['tx'])
+            except (OSError,ValueError,AttributeError,subprocess.SubprocessError):
+                pass
+            print('SCOPE',round((now-start)*1000),*(data or (0,0,0)),flush=True)
+            n+=1
+            finished.wait(max(.01,start+2*n-time.monotonic()))
+        return n
+
+    def audit():
+        forbidden.add(b'!deny')
+        for ip in ips:
+            try:
+                with socket.create_connection((ip,8124),timeout=2) as stream:
+                    stream.sendall(b'!deny')
+                    assert closed(stream)
+            except (ConnectionResetError,BrokenPipeError,ConnectionRefusedError,socket.timeout): pass
+            datagram(ip,8124,False,False)
+            datagram(ip,8444,True,False)
+        assert not forbidden.intersection(seen)
+
     # The TCP load generator and both QUIC clients share the fixture's GIL.
     sys.setswitchinterval(.001)
     all_samples=[]
@@ -441,7 +478,8 @@ def recovery_soak(mode,log,worker,control,x,sb):
         flows=[]
         jobs=[]
         try:
-            for fault,duration in [('watcher',30),('xray',30),('smart',60),('steady',180)]:
+            audits=0
+            for fault,duration in [('watcher',600),('xray',900),('smart',1200),('steady',900)]:
                 pids=dict(supervisor=int(worker),watcher=last('watcher'),handler=last('handler'),
                           controller=control.pid,xray=lab_pid(),tun=sb.pid)
                 if not flows:
@@ -461,18 +499,25 @@ def recovery_soak(mode,log,worker,control,x,sb):
                     sessions=[Session(ips[0],8443),Session(ips[1],443)]
                     for q in sessions: assert q.exchange(6)
                     jobs=[pool.submit(continuous,q) for q in sessions]
+                    start=time.monotonic()
+                    plot=pool.submit(chart,start,epoch,pids["xray"])
                 samples=[]
                 deadline=time.monotonic()+duration
                 tcp_job=pool.submit(pulses,deadline)
+                probe=None
                 while time.monotonic()<deadline:
                     measure(pids,samples)
                     if len(samples)%30==1:
                         protected()
+                        if probe: probe.result()
+                        probe=pool.submit(audit)
+                        audits+=1
                         for task in jobs+[tcp_job]:
                             if task.done(): task.result()
                         print('remaining',mode,fault,round(deadline-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2))
                     time.sleep(min(2,max(0,deadline-time.monotonic())))
                 rounds=tcp_job.result()
+                probe.result()
                 print('LOAD',mode,fault,duration,'TCP rounds',rounds,'samples',len(samples),
                       'peak gaps so far',*[round(max(q.gaps)) for q in sessions])
                 assert rounds>=duration//3 and len(samples)>=duration//4
@@ -527,10 +572,15 @@ def recovery_soak(mode,log,worker,control,x,sb):
                     datagram(ip,8124,False,False)
                     datagram(ip,8444,True,False)
                 protected()
+            finished.set()
+            elapsed=time.monotonic()-start
+            ticks=plot.result()
+            print('SOAK seconds/ticks/audits',round(elapsed,2),ticks,audits)
+            assert elapsed>=3600 and ticks>=1790 and audits>=45
             end=0
             for task in jobs: task.result()
             for q in sessions:
-                assert q.handshakes==1 and q.echoes>=300
+                assert q.handshakes==1 and q.echoes>=3600
                 times=sorted(q.times[1:])
                 print('QUIC session',mode,q.peer[0],'handshakes',q.handshakes,'echoes',q.echoes,
                       'first/p95/max ms',round(q.times[0]),round(times[int(.95*len(times))]),round(max(times)),
@@ -555,13 +605,15 @@ def recovery_soak(mode,log,worker,control,x,sb):
             assert len(seen)==before
             print('SUPERVISOR killed, children gone, receiver delta 0')
         finally:
+            finished.set()
             end=0
             for s in flows: s.close()
             for q in sessions: q.sock.close()
     decisions=log.read_text().splitlines()
     kind='manual' if mode=='manual' else 'automatic'
     assert decisions.count('TCP '+kind)>=count and decisions.count('QUIC '+kind)==2
-    assert 'UDP deny' in decisions and 'QUIC deny' in decisions
+    print('DENIED TCP UDP QUIC',*[decisions.count(net+' deny') for net in ('TCP','UDP','QUIC')])
+    assert all(net+' deny' in decisions for net in ('TCP','UDP','QUIC'))
     for key in all_samples[-1]:
         cpu,rss=zip(*(s.get(key,(0,0)) for s in all_samples))
         print('METRIC',mode,key,'CPU avg/max RSS MiB avg/max',

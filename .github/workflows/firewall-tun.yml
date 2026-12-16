@@ -1,4 +1,4 @@
-name: Firewall 2.7 isolated macOS
+name: Firewall 2.8 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [manual, silent]
-    timeout-minutes: 50
+    timeout-minutes: 95
     steps:
       - name: Require Apple Silicon
         run: test "$RUNNER_ARCH" = ARM64 && test "$(uname -m)" = arm64
