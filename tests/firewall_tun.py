@@ -447,7 +447,8 @@ def recovery_soak(mode,log,worker,control,x,sb):
                         print('remaining',mode,fault,round(deadline-time.monotonic()),'RSS',round(samples[-1]['sum'][1],2))
                     time.sleep(min(2,max(0,deadline-time.monotonic())))
                 rounds=tcp_job.result()
-                print('LOAD',mode,fault,duration,'TCP rounds',rounds,'samples',len(samples))
+                print('LOAD',mode,fault,duration,'TCP rounds',rounds,'samples',len(samples),
+                      'peak gaps so far',*[round(max(q.gaps)) for q in sessions])
                 assert rounds>=duration//3 and len(samples)>=duration//4
                 all_samples.extend(samples)
                 protected()
@@ -485,7 +486,8 @@ def recovery_soak(mode,log,worker,control,x,sb):
                 print('during fault rounds',live.result())
                 for s in flows: s.sendall(b'old!')
                 for s in flows: assert s.recv(4,socket.MSG_WAITALL)==b'old!'
-                print('SURVIVED',fault,'TCP on A',len(flows))
+                print('SURVIVED',fault,'TCP on A',len(flows),
+                      'peak gaps so far',*[round(max(q.gaps)) for q in sessions])
                 if fault=='smart':
                     wait(lambda:all(q.exit_port==endpoints[1][1] for q in sessions))
                     assert last('exitPID')!=initial['exitPID']

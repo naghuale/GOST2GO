@@ -58,6 +58,17 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
     session=getattr(gate,'session',None) if quic else None
     loop=asyncio.get_running_loop()
     pending=None
+    draining=set()
+    async def finish(receiving,udp,stream,lease):
+        # Give in-flight replies one RTT of grace without replaying on B.
+        try:
+            await asyncio.wait([receiving],timeout=.5)
+        finally:
+            receiving.cancel()
+            udp.close()
+            stream.close()
+            lease.release()
+            await asyncio.gather(receiving,return_exceptions=True)
     prefix=bytes(3)+dest
     try:
         while True:
@@ -72,6 +83,7 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                 if not expected or (session and expected!=session.pid): raise ValueError()
                 remote,control=await asyncio.wait_for(asyncio.open_connection('127.0.0.1',gate.upstream),3)
             tasks=[]
+            migrate=False
             sock=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
             try:
                 peer=await asyncio.wait_for(associate(remote,control,normalize,bool(route)),3)
@@ -84,13 +96,15 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                         if data is None:
                             if pending is None:
                                 pending=asyncio.create_task(frame(r,dest,normalize))
-                            data=await asyncio.wait_for(asyncio.shield(pending),90)
+                            done_frames,_=await asyncio.wait([pending],timeout=90)
+                            if not done_frames: raise asyncio.TimeoutError()
+                            data=pending.result()
                             pending=None
                         payload,data=data,None
                         await loop.sock_sendall(sock,prefix+payload)
-                async def receive():
+                async def receive(udp=sock):
                     while True:
-                        raw=await loop.sock_recv(sock,65535)
+                        raw=await loop.sock_recv(udp,65535)
                         if not raw.startswith(prefix): continue
                         payload=raw[len(prefix):]
                         w.write(dest+len(payload).to_bytes(2,'big')+b'\r\n'+payload)
@@ -100,14 +114,21 @@ async def relay(gate,r,w,dest,data,normalize,quic=False):
                 done,_=await asyncio.wait(tasks,return_when=asyncio.FIRST_COMPLETED)
                 if not session or w.is_closing() or r.at_eof(): return
                 if tasks[0] in done and not isinstance(tasks[0].exception(),OSError): return
+                migrate=route and done=={tasks[-1]}
             finally:
+                if migrate:
+                    drain=asyncio.create_task(finish(tasks.pop(1),sock,control,route))
+                    draining.add(drain)
+                    drain.add_done_callback(draining.discard)
+                else:
+                    sock.close()
+                    control.close()
+                    if route: route.release()
                 for task in tasks: task.cancel()
-                sock.close()
-                control.close()
-                if route: route.release()
                 await asyncio.gather(*tasks,return_exceptions=True)
             await asyncio.wait_for(changed.wait(),12)
     finally:
+        if draining: await asyncio.gather(*draining,return_exceptions=True)
         if pending:
             pending.cancel()
             await asyncio.gather(pending,return_exceptions=True)
