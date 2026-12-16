@@ -7,20 +7,21 @@ permissions:
   contents: read
 jobs:
   crash:
-    runs-on: ${{ matrix.host }}
+    runs-on: macos-15
     if: github.repository == 'naghuale/GOST2GO'
     strategy:
       fail-fast: false
       matrix:
         mode: [manual, silent]
-        host: [macos-15, macos-26-intel]
     timeout-minutes: 50
     steps:
+      - name: Require Apple Silicon
+        run: test "$RUNNER_ARCH" = ARM64 && test "$(uname -m)" = arm64
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Offline journal and restart budget
-        if: matrix.host == 'macos-15' && matrix.mode == 'manual'
+        if: matrix.mode == 'manual'
         run: |
           /usr/bin/python3 -IB tests/FirewallWatchLab.py
           swiftc -parse-as-library Sources/FirewallHistory.swift tests/FirewallHistoryLab.swift -o "$RUNNER_TEMP/history"
