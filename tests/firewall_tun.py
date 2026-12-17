@@ -820,7 +820,7 @@ try:
     clientcfg.load_verify_locations(str(base/'cert'))
     if fault in ('doh','dot'):
         import dns_tun
-        endpoints=dns_tun.endpoints(sys.modules[__name__])
+        endpoints=dns_tun.endpoints(sys.modules[__name__],with_backup=True)
     else:
         endpoints=[echo_server(),echo_server()]
     for endpoint in ([] if fault in ('rtc','doh','dot') else endpoints):

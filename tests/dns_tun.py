@@ -72,9 +72,9 @@ class Resolver(socketserver.BaseRequestHandler):
                     h.send_data(e.stream_id,value,end_stream=True)
             conn.sendall(h.data_to_send())
 
-def endpoints(lab):
+def endpoints(lab,with_backup=False):
     lab.resolvers=[]
-    for index in range(3 if hasattr(lab,"lab_pid") else 2):
+    for index in range(3 if with_backup else 2):
         srv=socketserver.ThreadingTCPServer(('127.0.0.1',0),Resolver)
         srv.daemon_threads=True
         srv.index=index
@@ -149,22 +149,38 @@ def journal(lab):
     return json.loads(data)['rows']
 
 def identify(lab,backup):
-    tokens=[os.urandom(8).hex() for _ in range(2)]
+    # Test the actual account running the GUI, independently of the privileged traffic generator.
+    account=pwd.getpwuid(lab.exe.stat().st_uid)
+    assert account.pw_uid>=501
+    run=dict(user=account.pw_uid,group=account.pw_gid,extra_groups=[],timeout=10,
+             env={'PATH':'/usr/bin:/bin','HOME':account.pw_dir},stderr=subprocess.DEVNULL)
     index=2 if backup else 1
-    assert query(lab.ips[0],True,6,tokens[0])==index
-    answer=subprocess.check_output(['/usr/bin/dig','+tcp','+short','+tries=1','+time=6',
-        '@'+lab.ips[0],tokens[1]+'.test.','A'],timeout=8)
-    assert answer.strip()==('192.0.2.'+str(10+index)).encode()
+    # Allow interface discovery after boot. Still exercise the startup window in the background.
+    time.sleep(2)
+    tokens=[os.urandom(8).hex() for _ in range(4)]
+    code="""import sys
+sys.path.insert(0,sys.argv[1])
+import dns_tun
+assert dns_tun.query(sys.argv[2],sys.argv[3]=='tcp',6,sys.argv[4])==int(sys.argv[5])
+"""
+    for offset,net in enumerate(('tcp','udp')):
+        subprocess.run(['/usr/bin/python3','-IB','-c',code,str(lab.src.parent/'tests'),
+                        lab.ips[0],net,tokens[offset*2],str(index)],check=True,**run)
+        answer=subprocess.check_output(['/usr/bin/dig','+tcp' if net=='tcp' else '+notcp',
+            '+short','+tries=1','+time=6','@'+lab.ips[0],tokens[offset*2+1]+'.test.','A'],**run)
+        assert answer.strip()==('192.0.2.'+str(10+index)).encode()
     def matched():
         rows={r['host']:r for r in journal(lab)}
         return [rows.get(t+'.test',{}) for t in tokens]
     lab.wait(lambda: all(r.get('status')=='NOERROR' for r in matched()))
     rows=matched()
-    found=[expected in r['app'].lower() for expected,r in zip(('python','dig'),rows)]
-    print('DNS journal Python/dig',found,'backup',[r['backup'] for r in rows])
-    assert all(found) and all(r['backup']==backup for r in rows)
+    found=[expected in r['app'].lower() for expected,r in zip(('python','dig')*2,rows)]
+    print('DNS journal TCP Python/dig UDP Python/dig',found,'known',[bool(r['app']) for r in rows],
+          'backup',[r['backup'] for r in rows])
+    return all(found) and all(r['backup']==backup for r in rows)
 
 def check(lab):
+    attribution=[]
     tun=lab.tun
     sink,fallback=privacy_ice.sensor()
     cfg=tun.full_config('1.1.1.1,9.9.9.9')
@@ -198,6 +214,12 @@ def check(lab):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             jobs=[pool.submit(query,ip,tcp,timeout) for ip,tcp in cases]
             return [j.result() for j in jobs]
+    def check_clients(backup):
+        try:
+            attribution.append(identify(lab,backup))
+        except (AssertionError, KeyError, OSError, subprocess.SubprocessError) as err:
+            print('DNS attribution failed',type(err).__name__,getattr(err,'returncode',None))
+            attribution.append(False)
     def phase(label,expected=None):
         tun.inspect_guard()
         started=time.monotonic()
@@ -234,13 +256,13 @@ def check(lab):
                     lab.smart()
                     assert lab.lab_pid()!=old and at(name)
                     phase('Smart-B',1)
-                    identify(lab,False)
+                    check_clients(False)
                     main,spare=lab.resolvers[1:]
                     assert spare.answers==0
                     main.down.set()
                     phase('backup',2)
                     assert main.refused>=4 and spare.answers>=4
-                    identify(lab,True)
+                    check_clients(True)
                     spare.down.set()
                     counters=[s.refused for s in (main,spare)]
                     phase('both-down')
@@ -261,11 +283,13 @@ def check(lab):
                 with tunnel(lab,cfg):
                     lab.wait(lambda:at(name))
                     phase('TUN-restored',1)
-                    identify(lab,False)
+                    check_clients(False)
             finally:
                 stop.set()
             rounds=traffic.result()
         assert rounds>0
         print('DNS background rounds',rounds)
         assert not observe()
-        print('PASS DNS',lab.fault,'launchd failover attribution fallback=0')
+        print('PASS DNS',lab.fault,'launchd failover fallback=0')
+        assert len(attribution)==3 and all(attribution),'DNS journal process or resolver mismatch'
+        print('PASS DNS attribution TCP UDP')
