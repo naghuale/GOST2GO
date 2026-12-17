@@ -174,7 +174,8 @@ assert dns_tun.query(sys.argv[2],sys.argv[3]=='tcp',6,sys.argv[4])==int(sys.argv
         return [rows.get(t+'.test',{}) for t in tokens]
     lab.wait(lambda: all(r.get('status')=='NOERROR' for r in matched()))
     rows=matched()
-    found=[expected in r['app'].lower() for expected,r in zip(('python','dig')*2,rows)]
+    found=[r['process'].lower().startswith(expected) and bool(r['app'])
+           for expected,r in zip(('python','dig')*2,rows)]
     print('DNS journal TCP Python/dig UDP Python/dig',found,'known',[bool(r['app']) for r in rows],
           'backup',[r['backup'] for r in rows])
     return all(found) and all(r['backup']==backup for r in rows)
@@ -210,9 +211,9 @@ def check(lab):
             if dest in lab.ips: found.add((dest,p[9 if v4 else 6]))
         return found
     cases=[(ip,tcp) for ip in lab.ips for tcp in (False,True)]
-    def batch(timeout):
+    def batch(timeout,tokens=(None,)*4):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            jobs=[pool.submit(query,ip,tcp,timeout) for ip,tcp in cases]
+            jobs=[pool.submit(query,ip,tcp,timeout,t) for (ip,tcp),t in zip(cases,tokens)]
             return [j.result() for j in jobs]
     def check_clients(backup):
         try:
@@ -223,13 +224,24 @@ def check(lab):
     def phase(label,expected=None):
         tun.inspect_guard()
         started=time.monotonic()
-        results=batch(1 if expected is None else 5)
+        tokens=[os.urandom(8).hex() for _ in cases]
+        results=batch(1 if expected is None else 5,tokens)
         elapsed=round(1000*(time.monotonic()-started))
         found=observe()
         print('DNS',lab.fault,label,'v4 udp/tcp v6 udp/tcp',results,'ms',elapsed,'fallback',len(found),
               'answers/refused',[(s.answers,s.refused) for s in lab.resolvers])
         assert not found and results==[expected]*4
         assert not any(s.invalid for s in lab.resolvers)
+        if label in ('backup','both-down','backup-restored','primary-restored'):
+            # HTTP/2 can close multiple streams on one failed connection. Correlate
+            # each client request with the journal instead of counting connections.
+            rows={r['host']:r for r in journal(lab)}
+            matches=[rows.get(t+'.test',{}) for t in tokens]
+            verified=[r.get('backup')==(label!='primary-restored') and
+                      (r.get('status')=='NOERROR' if expected is not None else
+                       r.get('status') not in ('NOERROR','NXDOMAIN')) for r in matches]
+            print('DNS correlated',label,verified)
+            if not all(verified): attribution.append(False)
     with sink:
         lab.wait(lambda:at(fallback))
         batch(.25)
@@ -261,12 +273,12 @@ def check(lab):
                     assert spare.answers==0
                     main.down.set()
                     phase('backup',2)
-                    assert main.refused>=4 and spare.answers>=4
+                    assert main.refused>0 and spare.answers>=4
                     check_clients(True)
                     spare.down.set()
                     counters=[s.refused for s in (main,spare)]
                     phase('both-down')
-                    assert all(s.refused>=n+4 for s,n in zip((main,spare),counters))
+                    assert all(s.refused>n for s,n in zip((main,spare),counters))
                     spare.down.clear()
                     phase('backup-restored',2)
                     main.down.clear()

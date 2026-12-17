@@ -43,7 +43,9 @@ class Journal:
         if 'inbound connection from' in msg: self.apps.pop(key,None)
         if msg.startswith('router: found process path: '):
             path=msg.split('path: ',1)[1].split(', user')[0]
-            self.apps[key]=Path(path.split('.app/')[0]).name[:64]
+            # A helper such as Python.app can live inside Xcode.app. Preserve the
+            # executable separately and never send a full process path to the UI.
+            self.apps[key]=(Path(path.rsplit('.app/',1)[0]).name[:64],Path(path).name[:64])
             if len(self.apps)>2048: self.apps.popitem(last=False)
             return
         if not msg.startswith('dns: ') or level=='INFO': return
@@ -57,7 +59,7 @@ class Journal:
         with self.lock:
             if start:
                 self.total+=1
-                row=dict(id=self.total,host=host,kind=start[2],app=self.apps.get(key,''),stamp=time.time(),
+                row=dict(id=self.total,host=host,kind=start[2],app=self.apps.get(key,('',''))[0],process=self.apps.get(key,('',''))[1],stamp=time.time(),
                          status='…',ms=0,backup=False)
                 if len(self.rows)==200:
                     old=self.rows[-1]
