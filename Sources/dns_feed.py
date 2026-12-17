@@ -1,5 +1,5 @@
 """Unprivileged reader for the private sing-box pipe. Keep only DNS summaries in RAM."""
-import collections,json,os,re,socket,stat,sys,threading,time
+import collections,ipaddress,json,os,re,socket,stat,sys,threading,time
 from pathlib import Path
 
 def endpoint():
@@ -60,12 +60,17 @@ class Journal:
         if not match: return
         level,key,msg=match.groups()
         if msg.startswith('inbound'):
-            if 'connection from ' in msg:
+            # UDP fast path logs only the sender. A new packet context must
+            # never inherit a process from an earlier use of the same ID.
+            source=re.search(r'inbound (?:DNS )?(?:packet )?(?:connection )?from (\S+):\d+$',msg)
+            dest=re.search(r'connection to (\S+):53$',msg)
+            if source:
                 self.apps.pop(key,None)
                 self.families.pop(key,None)
-            dest=re.search(r'connection to (\S+):53$',msg)
-            if dest:
-                self.families[key]=6 if ':' in dest[1] else 4
+            if dest or (source and 'DNS ' in msg):
+                address=(dest or source)[1].strip('[]').split('%')[0]
+                try: self.families[key]=ipaddress.ip_address(address).version
+                except ValueError: self.families.pop(key,None)
                 if len(self.families)>2048: self.families.popitem(last=False)
             return
         if msg.startswith('router: found process path: '):

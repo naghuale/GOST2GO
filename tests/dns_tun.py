@@ -1,6 +1,6 @@
 """Only on disposable arm64 runners. Local authenticated DoT/DoH, no public resolver."""
 import concurrent.futures, json, os, select, signal, socket, socketserver, ssl, struct, threading, time
-import privacy_ice
+import privacy_ice,re
 import base64,contextlib,plistlib,pwd,subprocess
 
 def exact(s,n):
@@ -122,6 +122,45 @@ def query(ip,tcp,timeout,token=None):
     raise AssertionError('unexpected DNS answer')
 
 @contextlib.contextmanager
+def ingress(lab,interface):
+    # Independent of the sing-box log. Keep only randomized fixture labels
+    # and question types in memory. Never print packet data or create a pcap.
+    lab.wait(lambda:all(r.get('interface')==interface for r in lab.routes()))
+    pattern=re.compile(rb'\b(AAAA|A)\? ([a-f0-9]{16}\.g2g[a-f0-9]{12}\.test)\.',re.I)
+    seen=set()
+    with subprocess.Popen(['/usr/sbin/tcpdump','-p','-l','-nn','-t','-K','-s','256','-i',interface,
+                           'ip6 and dst host '+lab.ips[1]+' and udp dst port 53'],
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={'LC_ALL':'C'}) as proc:
+        def read():
+            for line in proc.stdout:
+                m=pattern.search(line)
+                if m: seen.add((m[2].decode().lower(),m[1].decode().upper()))
+        worker=threading.Thread(target=read,daemon=True)
+        worker.start()
+        def verify(names,kind,label):
+            required={(n,kind) for n in names}
+            end=time.monotonic()+1
+            while not required<=seen and time.monotonic()<end: time.sleep(.025)
+            print('DNS TUN IPv6',label,kind,'seen',len(required & seen),'of',len(required))
+            return proc.poll() is None and required<=seen
+        try:
+            lab.ingress=verify
+            for _ in range(6):
+                assert select.select([proc.stderr],[],[],4)[0],'TUN monitor startup'
+                if b'listening on' in proc.stderr.readline(): break
+            else: raise AssertionError('TUN monitor unavailable')
+            yield
+        finally:
+            lab.ingress=None
+            if proc.poll() is None: proc.terminate()
+            try: proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+
+@contextlib.contextmanager
 def tunnel(lab,cfg):
     tun=lab.tun
     cfgfile=lab.base/'dns.json'
@@ -140,7 +179,8 @@ def tunnel(lab,cfg):
     assert ctl('print',target)!=0
     assert ctl('bootstrap','system',job)==0
     try:
-        yield
+        with ingress(lab,cfg["inbounds"][0]["interface_name"]):
+            yield
     finally:
         assert ctl('bootout',target)==0
         lab.wait(lambda:ctl('print',target)!=0)
@@ -254,7 +294,7 @@ finally:
     time.sleep(.15)
     rows=[r for r in journal(lab) if r['host']==name and r['kind']=='AAAA']
     print('DNS AAAA IPv6 transport',label,[r.get('family') for r in rows])
-    valid=valid and all(r.get('family')==6 for r in rows)
+    valid=lab.ingress([name],'AAAA',label) and valid and all(r.get('family')==6 for r in rows)
     daemon=any(r['process']=='mDNSResponder' for r in rows)
     if expected is None:
         print('DNS system blocked journal',label,'rows',len(rows),'daemon',daemon)
@@ -318,16 +358,16 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as conn:
     time.sleep(.2)
     rows=[r for r in journal(lab) if r['host'] in names and r['kind']=='A']
     print('DNS A IPv6 transport',label,[r.get('family') for r in rows])
-    if not all(r.get('family')==6 for r in rows): return False
+    transport=lab.ingress(names,'A',label) and all(r.get('family')==6 for r in rows)
     if expected is None:
-        return set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
+        return transport and set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
     linked=[any(r['host']==name and r['process'] in ('mDNSResponder','') and r['status']=='NOERROR'
                 and r['backup']==(expected==2) and
                 (r.get('candidate')=='' if shared else r.get('candidate','').lower().startswith(app))
                 for r in rows) for name,app in zip(names,('python','dnsclient15'))]
     print('DNS IPv6 sources known',sum(bool(r['process']) for r in rows),'daemon',sum(r['process']=='mDNSResponder' for r in rows))
     print('DNS IPv6 journal',label,'shared',shared,'rows',len(rows),'matched',linked)
-    return all(linked) and (not shared or not any(r.get('candidate') for r in rows))
+    return transport and all(linked) and (not shared or not any(r.get('candidate') for r in rows))
 
 def check(lab):
     attribution=[]
