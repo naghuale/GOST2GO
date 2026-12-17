@@ -13,6 +13,23 @@ def launch(*args):
 EXCLUDED = ('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8',
             '169.254.0.0/16','172.16.0.0/12','192.168.0.0/16','198.18.0.0/15',
             '224.0.0.0/3','2002::/16','2001::/32')
+# Fixed probes from the dual-stack pilot. Never add a proxy endpoint back to TUN.
+STUN_PROBES=('162.159.207.0','2606:4700:49::')
+
+def pin_routes(routes,addresses):
+    routes=list(routes)
+    for addr in addresses:
+        host=ipaddress.ip_network(addr)
+        parent=next((net for net in routes if net.version==host.version and host.subnet_of(net)),None)
+        if parent is None or parent==host: continue
+        routes.remove(parent)
+        routes.extend(parent.address_exclude(host))
+        routes.append(host)
+    return routes
+
+def family_paths(name,addresses=STUN_PROBES):
+    return [route_to(addr).get('interface')==name for addr in addresses]
+
 def full_config(endpoint):
     endpoints = parse_targets(endpoint)
     if len(endpoints)>2 or endpoints != endpoint.split(','):
@@ -36,7 +53,7 @@ def full_config(endpoint):
                 break
     # A client may reuse its UDP source port for a different destination.
     # Do not keep the previous SOCKS association for the next peer.
-    config['inbounds'][0].update(route_address=list(map(str,routes)),
+    config['inbounds'][0].update(route_address=list(map(str,pin_routes(routes,STUN_PROBES))),
                                  udp_mapping='address_and_port_dependent')
     config['route']={'rules':[{'process_name':['xray','xray-mtls','sing-box'],'action':'reject'},
                               # Bound idle SOCKS associations that can outlive a restarted Xray.
@@ -292,6 +309,27 @@ def job_active():
 
 # Keep this inside the isolated root helper. No configuration or rule text from the UI.
 MARKER=Path('/private/var/run/local.gost2go.guard')
+def paths_file(): return MARKER.with_suffix('.paths')
+
+def publish_paths(name):
+    inspect_guard()
+    tmp=BASE/'paths.tmp'
+    tmp.write_text(json.dumps([name,socket.if_nametoindex(name),MARKER.stat().st_ino]))
+    tmp.chmod(0o644)
+    tmp.replace(paths_file())
+
+def read_paths(addresses=STUN_PROBES):
+    if not MARKER.exists(): return 'off'
+    try:
+        if paths_file().is_symlink() or paths_file().stat().st_uid or paths_file().stat().st_mode & 0o022: return 'unknown'
+        name,index,inode=json.loads(paths_file().read_text())
+        if not re.fullmatch('utun[0-9]+',name) or interfaces().get(name)!=index: return 'unknown'
+        flags=family_paths(name,addresses)
+        if MARKER.stat().st_ino!=inode: return 'unknown'
+        return ''.join('1' if ok else '0' for ok in flags)
+    except (OSError,ValueError,TypeError,subprocess.TimeoutExpired):
+        return 'unknown'
+
 def pair_digest(name,targets,ports):
     pairs=sorted(zip(targets.split(','),ports.split(',')))
     return hashlib.sha256(json.dumps([name,pairs]).encode()).hexdigest()
@@ -373,6 +411,7 @@ def release_guard():
         if any(line.startswith('block ') for line in pf('-a',anchor,'-sr').splitlines()):
             raise RuntimeError('PF release pending')
         pf('-X',record['token'])
+    paths_file().unlink(missing_ok=True)
     MARKER.unlink(missing_ok=True)
     path.unlink()
 
@@ -955,6 +994,7 @@ def main():
                         out.write(pair_digest(name,target,inverse))
                         os.fchmod(out.fileno(),0o644)
                     marker.replace(MARKER)
+                publish_paths(name)
             if token:
                 print('ASK '+token)
                 return
@@ -975,7 +1015,8 @@ def main():
         raise
 if __name__=='__main__':
     try:
-        if sys.argv[1:]==['dns-default']: print(', '.join(default_resolvers()))
+        if sys.argv[1:]==['paths']: print(read_paths())
+        elif sys.argv[1:]==['dns-default']: print(', '.join(default_resolvers()))
         elif sys.argv[1:]==['dns-local']: print(len(local_records(sys.stdin.read(4097))))
         else: main()
     except Exception as e:sys.exit(str(e))

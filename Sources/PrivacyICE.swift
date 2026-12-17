@@ -2,6 +2,28 @@ import Foundation
 import Network
 import WebKit
 
+enum TunnelPaths:String {
+    case off, unknown, both="11", v4="10", v6="01", neither="00"
+    var guarded:Bool { self != .off && self != .unknown }
+    var ipv4:Bool { self == .both || self == .v4 }
+    var ipv6:Bool { self == .both || self == .v6 }
+    static func snapshot() async -> Self {
+        await Task.detached(priority:.utility) {
+            guard let script=Bundle.main.path(forResource:"tun",ofType:"py") else { return Self.unknown }
+            let task=Process(), pipe=Pipe()
+            task.executableURL=URL(fileURLWithPath:"/usr/bin/python3")
+            task.arguments=["-IB",script,"paths"]
+            task.standardOutput=pipe
+            task.standardError=FileHandle.nullDevice
+            do { try task.run() } catch { return Self.unknown }
+            let bytes=pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            guard task.terminationStatus==0 else { return Self.unknown }
+            return Self(rawValue:String(decoding:bytes,as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)) ?? .unknown
+        }.value
+    }
+}
+
 enum PrivacyIP {
     static func canonical(_ raw:String?,family:Int?=nil)->String? {
         guard let raw,raw.count<64,!raw.contains("%"),!raw.utf8.contains(0) else { return nil }
@@ -76,18 +98,22 @@ struct PrivacyCandidates {
         finish(PrivacyCandidates(raw))
     }
     func collect() async -> PrivacyCandidates {
-        await withCheckedContinuation { continuation in
+        #if PRIVACY_ICE_FIXTURE
+        let servers=CommandLine.arguments.last=="v6" ? ["[2001:db8:1::42]"]:["192.0.2.42"]
+        #else
+        let paths=await TunnelPaths.snapshot()
+        let servers=paths == .off ? ["stun.cloudflare.com"] :
+            (paths.ipv4 ? ["162.159.207.0"]:[]) + (paths.ipv6 ? ["[2606:4700:49::]"]:[])
+        guard !servers.isEmpty else { return PrivacyCandidates() }
+        #endif
+        let urls=servers.map { "'stun:"+$0+":3478'" }.joined(separator:",")
+        return await withCheckedContinuation { continuation in
             pending=continuation
             let config=WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
             config.userContentController.add(self,name:"ice")
             let web=WKWebView(frame:CGRect(x:0,y:0,width:1,height:1),configuration:config)
             view=web
-            #if PRIVACY_ICE_FIXTURE
-            let server="192.0.2.42"
-            #else
-            let server="stun.cloudflare.com"
-            #endif
             web.loadHTMLString("""
             <!doctype html><meta charset="utf-8"><script>
             (async () => {
@@ -100,7 +126,7 @@ struct PrivacyCandidates {
                 window.webkit.messageHandlers.ice.postMessage([...ips])
               }
               try {
-                pc = new RTCPeerConnection({iceServers:[{urls:'stun:\(server):3478'}]})
+                pc = new RTCPeerConnection({iceServers:[{urls:[\(urls)]}]})
                 pc.onicecandidate = ({candidate:c}) => {
                   if (!c) return end()
                   if (c.address && (c.type === 'srflx' || c.type === 'host')) ips.push([c.type,c.address])
