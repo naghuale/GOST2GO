@@ -467,7 +467,9 @@ def test_transitions(lab,cfg,observe,owner,zone):
     def probes(expected):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
             jobs=[pool.submit(query,ip,tcp,1) for ip in lab.ips for tcp in (False,True)]
-            assert [job.result() for job in jobs]==[expected]*4
+            answers=[job.result() for job in jobs]
+            print('DNS direct readiness',answers)
+            assert answers==[expected]*4
         assert not observe(),'transition bypass'
     with network_change(lab):
         time.sleep(.5)
@@ -492,7 +494,10 @@ def test_transitions(lab,cfg,observe,owner,zone):
         with system_zone(lab,ipv4=True) as priority_zone:
             forced()
             for cycle in range(3):
-                if cycle: time.sleep(3.1)
+                # Wait only for the remaining restart budget interval.
+                if cycle: time.sleep(max(0,3.2-(time.monotonic()-restored)))
+                print('DNS starting crash cycle',cycle+1)
+                probes(1)
                 command(b'sleep')
                 os.kill(app.pid,signal.SIGSTOP)
                 stop=threading.Event()
@@ -524,7 +529,14 @@ def test_transitions(lab,cfg,observe,owner,zone):
                 with concurrent.futures.ThreadPoolExecutor(5) as pool:
                     jobs=[pool.submit(stream,i) for i in range(4)]+[pool.submit(system_stream)]
                     try:
-                        lab.wait(lambda:all(any(v for _,v in series) for series in samples+[system]))
+                        def ready():
+                            for future in jobs:
+                                if future.done(): future.result()
+                            return all(any(v for _,v in series) for series in samples+[system])
+                        try: lab.wait(ready)
+                        except AssertionError:
+                            print('DNS readiness counts',[(len(row),sum(bool(v) for _,v in row)) for row in samples+[system]])
+                            raise
                         tun.inspect_guard()
                         assert tun.dns_job_pid(target)==core
                         started=time.monotonic()
