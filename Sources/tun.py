@@ -778,17 +778,38 @@ def make_config(target,name='auto',other='',process='',inverse='0',dual=False):
     return obj
 # Keep the original launchd PID and executable after setup. Only the helper
 # running as the Xray user consumes diagnostics. Never persist debug lines.
-DNS_BOOT = """
-import base64,os,pwd,subprocess,sys
+DNS_READER = """
+import os,pwd,sys
 uid=int(sys.argv[1])
 if uid<501 or os.stat('/dev/console').st_uid!=uid: raise PermissionError()
-account=pwd.getpwuid(uid)
-reader=subprocess.Popen(['/usr/bin/python3','-ISBu','-c',base64.b64decode(sys.argv[2]).decode(),sys.argv[3]],
-    stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-    cwd='/',env={'PATH':'/usr/bin:/bin'},user=uid,group=account.pw_gid,extra_groups=[])
-os.dup2(reader.stdin.fileno(),1)
-os.dup2(reader.stdin.fileno(),2)
-os.execv(sys.argv[4],sys.argv[4:])
+gid=pwd.getpwuid(uid).pw_gid
+os.setgroups([])
+os.setgid(gid)
+os.setuid(uid)
+if os.getuid()!=uid or os.geteuid()!=uid or os.getgid()!=gid: raise PermissionError()
+# Do not read the pipe or decode any payload while privileged.
+import base64
+src=base64.b64decode(sys.argv[2],validate=True)
+sys.argv=['dns_feed',sys.argv[3]]
+exec(compile(src,'dns_feed','exec'),{'__name__':'__main__'})
+"""
+DNS_BOOT = """
+import os,sys
+uid=int(sys.argv[1])
+if uid<501 or os.stat('/dev/console').st_uid!=uid: raise PermissionError()
+read,write=os.pipe()
+# Start the consumer in parallel. The private pipe holds early log lines.
+actions=[(os.POSIX_SPAWN_DUP2,read,0),
+         (os.POSIX_SPAWN_OPEN,1,'/dev/null',os.O_WRONLY,0),
+         (os.POSIX_SPAWN_DUP2,1,2)]
+os.chdir('/')
+os.posix_spawn('/usr/bin/python3',['/usr/bin/python3','-ISBu','-c',sys.argv[4],*sys.argv[1:4]],
+               {'PATH':'/usr/bin:/bin'},file_actions=actions)
+os.close(read)
+os.dup2(write,1)
+os.dup2(write,2)
+os.close(write)
+os.execv(sys.argv[5],sys.argv[5:])
 """
 
 def launch_args(config,exe,cfg,pid):
@@ -800,7 +821,7 @@ def launch_args(config,exe,cfg,pid):
     feed=globals().get('DNS_FEED','')
     if not feed: raise ValueError('Missing DNS reader')
     mode='backup' if config['dns']['final']=='backup' else 'primary'
-    return ['/usr/bin/python3','-ISBu','-c',DNS_BOOT,str(uid),feed,mode]+args
+    return ['/usr/bin/python3','-ISBu','-c',DNS_BOOT,str(uid),feed,mode,DNS_READER]+args
 
 def main():
     if sys.argv[1:]==['suggest']:
