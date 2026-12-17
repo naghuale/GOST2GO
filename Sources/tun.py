@@ -390,7 +390,7 @@ def parse_resolvers(data):
 """
 exec(RESOLVER_PARSER)
 DNS_LEASE = RESOLVER_PARSER + r"""
-import contextlib,ctypes as c,hashlib,ipaddress,os,plistlib,re,select,subprocess,sys,time
+import contextlib,ctypes as c,hashlib,ipaddress,json,tempfile,os,plistlib,re,select,subprocess,sys,time
 if os.geteuid()!=0: sys.exit(1)
 owner,core=map(int,sys.argv[1:3])
 job,job_path,interface,anchor,fingerprint=sys.argv[5:10]
@@ -435,6 +435,21 @@ def replacement():
     return int(match[1])
 
 attempts=[]
+history='/private/var/run/local.gost2go.dns-history.'+str(int(sys.argv[10]))
+def event(status,elapsed=0):
+    # No addresses, queries, command lines or credentials. The log is
+    # diagnostic only and must never prevent recovery or release of DNS.
+    try:
+        try:
+            with open(history) as f: rows=json.load(f)['events'][-19:]
+        except (OSError,ValueError,TypeError,KeyError): rows=[]
+        rows.append(dict(status=status,time=int(time.time()),ms=elapsed))
+        with tempfile.NamedTemporaryFile(mode='w',dir='/private/var/run',delete=False) as f:
+            json.dump(dict(session=sys.argv[3],events=rows),f)
+            os.fchmod(f.fileno(),0o644)
+        os.replace(f.name,history)
+    except (OSError,ValueError,TypeError,AttributeError): pass
+
 with contextlib.closing(select.kqueue()) as queue:
     events=[select.kevent(pid,filter=select.KQ_FILTER_PROC,
             flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
@@ -464,12 +479,16 @@ with contextlib.closing(select.kqueue()) as queue:
     # across the gap. Closing this process still releases the session.
     store=create(None,title,None,None)
     if not store or queue.control([],2,0) or not add(store,key,policy): sys.exit(4)
+    event("active")
     while True:
         ended=queue.control([],2,None)
         if any(event.ident==owner for event in ended): break
-        deadline=time.monotonic()+60
-        while time.monotonic()<deadline:
-            if queue.control([],1,.25): sys.exit(0)
+        started=time.monotonic()
+        event("recovering")
+        while time.monotonic()-started<60:
+            # Poll quickly only during startup.
+            delay=.04 if time.monotonic()-started<1 else .25
+            if queue.control([],1,delay): sys.exit(0)
             try:
                 new=replacement()
                 if not new: continue
@@ -477,10 +496,17 @@ with contextlib.closing(select.kqueue()) as queue:
                     flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
                 if queue.control([watch],2,0): sys.exit(0)
                 core=new
+                event("restored",round((time.monotonic()-started)*1000))
                 break
+            except SystemExit as error:
+                if error.code: event("failed")
+                raise
             except (OSError,subprocess.SubprocessError):
                 continue
-        else: break
+        else:
+            event('failed')
+            sys.exit(8)
+    event('stopped')
     function(cf,'CFRelease',None,ptr)(store)
 """
 
@@ -512,7 +538,7 @@ def begin_dns(folder,owner,tun_job,name,ip):
     path_match=re.search(r'(?m)^\s*path = (.+)$',launch('print',tun_job).stdout)
     if not path_match: raise RuntimeError('Cannot identify TUN service')
     args=['/usr/bin/python3','-ISBu','-c',DNS_LEASE,str(owner),str(dns_job_pid(tun_job)),key,ip,
-          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint']]
+          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint'],str(uid)]
     with path.open('xb') as f:
         os.fchmod(f.fileno(),0o600)
         plistlib.dump(dict(Label=label,ProgramArguments=args,RunAtLoad=True,
