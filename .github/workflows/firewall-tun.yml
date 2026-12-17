@@ -2,7 +2,7 @@ name: Firewall 2.8 isolated macOS
 on:
   push:
     branches: [lab/beta-2.0]
-    paths: [tests/rtc_peer.py, tests/rtc_monitor.py, tests/privacy_ice.py, tests/PrivacyWebKit.swift, Sources/Rates.swift, tests/RateWindow.swift, Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
+    paths: [tests/dns_tun.py, tests/rtc_peer.py, tests/rtc_monitor.py, tests/privacy_ice.py, tests/PrivacyWebKit.swift, Sources/Rates.swift, tests/RateWindow.swift, Sources/telemetry.py, Sources/ask_exit.py, Sources/ask_sentinel.py, tests/FirewallSmart.swift, Sources/ask_recovery.py, Sources/FirstRequest.swift, Sources/tun.py, Sources/FirewallHistory.swift, tests/FirewallHistoryLab.swift, tests/FirewallWatchLab.py, Sources/ask_watch.py, Sources/ask_datagram.py, Sources/first_request.py, Sources/transparent_ask.py, Sources/AskPolicy.swift, tests/firewall_tun.py, tests/FirewallControl.swift, .github/workflows/firewall-tun.yml]
 permissions:
   contents: read
 jobs:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(startsWith(github.event.head_commit.message, 'Privacy 2.2:') && '["rtc"]' || startsWith(github.event.head_commit.message, 'Privacy 2.1:') && '["privacy"]' || '["manual","silent"]') }}
+        mode: ${{ fromJSON(startsWith(github.event.head_commit.message, 'DNS 1.1:') && '["doh","dot"]' || startsWith(github.event.head_commit.message, 'Privacy 2.2:') && '["rtc"]' || startsWith(github.event.head_commit.message, 'Privacy 2.1:') && '["privacy"]' || '["manual","silent"]') }}
     timeout-minutes: 95
     steps:
       - name: Require Apple Silicon
@@ -44,6 +44,9 @@ jobs:
         run: |
           /usr/bin/python3 -m venv "$RUNNER_TEMP/quic-env"
           "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check aioquic==1.2.0
+          if [[ "${{ matrix.mode }}" == doh ]]; then
+            "$RUNNER_TEMP/quic-env/bin/python" -m pip install --only-binary=:all: --disable-pip-version-check h2==4.2.0
+          fi
           export HOME="$RUNNER_TEMP/gost-lab"
           mkdir "$HOME"
           /usr/bin/python3 -IB tools/ci_cores.py

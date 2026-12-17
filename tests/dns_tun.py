@@ -1,0 +1,209 @@
+"""Only on disposable arm64 runners. Local authenticated DoT/DoH, no public resolver."""
+import concurrent.futures, json, os, select, signal, socket, socketserver, ssl, struct, threading, time
+import privacy_ice
+
+def exact(s,n):
+    data=b''
+    while len(data)<n:
+        chunk=s.recv(n-len(data))
+        if not chunk: raise EOFError()
+        data+=chunk
+    return data
+
+def frame(data):
+    return struct.pack('!H',len(data))+data
+
+def record(s):
+    return exact(s,int.from_bytes(exact(s,2),'big'))
+
+def reply(query,index):
+    end=query.index(b'\0',12)+5
+    kind=query[end-4:end-2]
+    assert kind in (b'\0\1',b'\0\x1c')
+    value=socket.inet_pton(socket.AF_INET,'192.0.2.'+str(10+index)) if kind==b'\0\1' else socket.inet_pton(socket.AF_INET6,'2001:db8::'+str(10+index))
+    return query[:2]+b'\x81\x80\0\1\0\1\0\0\0\0'+query[12:end]+b'\xc0\x0c'+kind+b'\0\1\0\0\0\0'+frame(value)
+
+class Resolver(socketserver.BaseRequestHandler):
+    def handle(self):
+        srv=self.server
+        raw=self.request
+        raw.settimeout(4)
+        try:
+            if raw.recv(1,socket.MSG_PEEK)!=b'\x16':
+                if exact(raw,4)==b'test': raw.sendall(b'test') # Smart health check
+                else: srv.invalid+=1
+                return
+            with srv.ctx.wrap_socket(raw,server_side=True) as conn:
+                if srv.https: self.http(conn)
+                else:
+                    while True: conn.sendall(frame(self.answer(record(conn))))
+        except (OSError,EOFError): pass
+
+    def answer(self,data):
+        srv=self.server
+        if srv.down.is_set():
+            srv.refused+=1
+            raise EOFError()
+        value=reply(data,srv.index)
+        srv.answers+=1
+        return value
+
+    def http(self,conn):
+        from h2.config import H2Configuration
+        from h2.connection import H2Connection
+        from h2.events import DataReceived,RequestReceived,StreamEnded
+        h=H2Connection(config=H2Configuration(client_side=False))
+        h.initiate_connection()
+        conn.sendall(h.data_to_send())
+        requests={}
+        while chunk:=conn.recv(16384):
+            for e in h.receive_data(chunk):
+                if isinstance(e,RequestReceived):
+                    headers=dict(e.headers)
+                    assert headers[b':method']==b'POST' and headers[b':path']==b'/dns-query'
+                    requests[e.stream_id]=b''
+                elif isinstance(e,DataReceived):
+                    requests[e.stream_id]+=e.data
+                    h.acknowledge_received_data(e.flow_controlled_length,e.stream_id)
+                elif isinstance(e,StreamEnded):
+                    value=self.answer(requests.pop(e.stream_id))
+                    h.send_headers(e.stream_id,[(b':status',b'200'),(b'content-type',b'application/dns-message')])
+                    h.send_data(e.stream_id,value,end_stream=True)
+            conn.sendall(h.data_to_send())
+
+def endpoints(lab):
+    lab.resolvers=[]
+    for index in range(2):
+        srv=socketserver.ThreadingTCPServer(('127.0.0.1',0),Resolver)
+        srv.daemon_threads=True
+        srv.index=index
+        srv.invalid=srv.answers=srv.refused=0
+        srv.down=threading.Event()
+        srv.https=lab.fault=='doh'
+        srv.ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv.ctx.load_cert_chain(lab.base/'cert',lab.base/'key')
+        if srv.https: srv.ctx.set_alpn_protocols(['h2'])
+        lab.resolvers.append(srv)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+    return [s.server_address for s in lab.resolvers]
+
+def query(ip,tcp,timeout):
+    v6=':' in ip
+    qid=os.urandom(2)
+    name=b'\x10'+os.urandom(8).hex().encode()+b'\x04test\0'
+    request=qid+struct.pack('!5H',256,1,0,0,0)+name+struct.pack('!HH',28 if v6 else 1,1)
+    with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
+        sock.settimeout(timeout)
+        try:
+            sock.connect((ip,53))
+            sock.sendall(frame(request) if tcp else request)
+            data=record(sock) if tcp else sock.recv(4096)
+        except (OSError,EOFError): return None
+    assert data[:2]==qid and len(data)>=12 and data[2]&128
+    if data[3]&15:
+        assert data[6:8]==b'\0\0'
+        return None
+    # The DNS engine may re-encode names, flags and TTLs. Check the actual RR.
+    assert data[4:8]==b'\0\1\0\1' and data[12:len(request)]==request[12:]
+    rr=data[len(request):]
+    if rr.startswith(b'\xc0\x0c'): rr=rr[2:]
+    else:
+        assert rr.startswith(name)
+        rr=rr[len(name):]
+    assert rr[:4]==request[-4:]
+    size=16 if v6 else 4
+    for i in range(2):
+        if rr[8:10+size]==reply(request,i)[-size-2:]: return i
+    raise AssertionError('unexpected DNS answer')
+
+def check(lab):
+    tun=lab.tun
+    sink,fallback=privacy_ice.sensor()
+    cfg=tun.full_config('1.1.1.1,9.9.9.9')
+    kind='https' if lab.fault=='doh' else 'tls'
+    tun.application_rules(cfg,json.dumps({'$dns':'google/'+kind}),'',True)
+    server,=cfg['dns']['servers']
+    assert server['detour']=='xray' and server['tls']['enabled']
+    server['tls'].update(server_name='fixture.test',certificate_path=str(lab.base/'cert'))
+    inbound=cfg['inbounds'][0]
+    name=inbound['interface_name']
+    assert inbound.pop('dns_address')==['8.8.8.8']
+    # Preserve the runner's own DNS. Exercise the real port 53 rule on both test routes.
+    inbound.update(dns_mode='disabled',route_address=[lab.ips[0]+'/32',lab.ips[1]+'/128'])
+    rule=tun.guard_rules(name,'1.1.1.1,9.9.9.9','443,443').splitlines()[1]
+    assert rule.endswith('to ! <g2g>')
+    scoped=rule.replace('to ! <g2g>','to { '+', '.join(lab.ips)+' }')+'\n'
+    def at(interface): return all(x.get('interface')==interface for x in lab.routes())
+    def observe():
+        found=set()
+        until=time.monotonic()+.2
+        while select.select([sink],[],[],max(0,until-time.monotonic()))[0]:
+            p=sink.recv(65535)[4:]
+            v4=p[0]>>4==4
+            dest=socket.inet_ntop(socket.AF_INET,p[16:20]) if v4 else socket.inet_ntop(socket.AF_INET6,p[24:40])
+            if dest in lab.ips: found.add((dest,p[9 if v4 else 6]))
+        return found
+    cases=[(ip,tcp) for ip in lab.ips for tcp in (False,True)]
+    def batch(timeout):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            jobs=[pool.submit(query,ip,tcp,timeout) for ip,tcp in cases]
+            return [j.result() for j in jobs]
+    def phase(label,expected=None):
+        tun.inspect_guard()
+        started=time.monotonic()
+        results=batch(1 if expected is None else 5)
+        elapsed=round(1000*(time.monotonic()-started))
+        found=observe()
+        print('DNS',lab.fault,label,'v4 udp/tcp v6 udp/tcp',results,'ms',elapsed,'fallback',len(found),
+              'answers/refused',[(s.answers,s.refused) for s in lab.resolvers])
+        assert not found and results==[expected]*4
+        assert not any(s.invalid for s in lab.resolvers)
+    with sink:
+        lab.wait(lambda:at(fallback))
+        batch(.25)
+        assert observe()=={(ip,n) for ip in lab.ips for n in (6,17)},'sensor control'
+        print('PASS positive control IPv4 IPv6 TCP UDP')
+        with lab.patch.object(tun,'guard_rules',return_value=scoped):
+            tun.arm_guard(name,'1.1.1.1,9.9.9.9','443,443')
+        phase('before')
+        sb=lab.start('sing-box',cfg)
+        lab.wait(lambda:at(name))
+        phase('A',0)
+        stop=threading.Event()
+        def continuous():
+            rounds=0
+            while not stop.is_set():
+                batch(.18)
+                rounds+=1
+                stop.wait(.08)
+            return rounds
+        with concurrent.futures.ThreadPoolExecutor(1) as pool:
+            traffic=pool.submit(continuous)
+            try:
+                old=lab.lab_pid()
+                lab.smart()
+                assert lab.lab_pid()!=old and at(name)
+                phase('Smart-B',1)
+                old=lab.lab_pid()
+                os.kill(old,signal.SIGKILL)
+                lab.wait(lambda:not lab.engine.identity(old))
+                lab.unload()
+                phase('Xray-down')
+                assert lab.boot()!=old
+                phase('Xray-restored',1)
+                resolver=lab.resolvers[1]
+                resolver.down.set()
+                phase('resolver-down')
+                assert resolver.refused>0
+                resolver.down.clear()
+                phase('resolver-restored',1)
+                lab.kill(sb)
+                lab.wait(lambda:at(fallback))
+                phase('TUN-down')
+                sb=lab.start('sing-box',cfg)
+                lab.wait(lambda:at(name))
+                phase('TUN-restored',1)
+            finally: stop.set()
+            rounds=traffic.result()
+        assert rounds>0 and not observe()
+        print('PASS DNS',lab.fault,'continuous rounds',rounds,'fallback=0')

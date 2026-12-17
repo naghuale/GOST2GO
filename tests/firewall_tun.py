@@ -98,8 +98,8 @@ assert __debug__ and sys.platform=='darwin' and os.getuid()==0
 import resource
 count=int(sys.argv[4])
 fault=sys.argv[5] if len(sys.argv)>5 else None
-assert fault in (None,"manual","silent","privacy","rtc")
-if fault in ('privacy','rtc'):
+assert fault in (None,"manual","silent","privacy","rtc","doh","dot")
+if fault in ('privacy','rtc','doh','dot'):
     assert os.uname().machine=='arm64'
     sys.path.insert(0,str(src.parent/'tests'))
     import privacy_ice
@@ -812,8 +812,12 @@ try:
     servercfg.load_cert_chain(str(base/'cert'),str(base/'key'))
     clientcfg=QuicConfiguration(is_client=True,alpn_protocols=['fixture'],server_name='fixture.test')
     clientcfg.load_verify_locations(str(base/'cert'))
-    endpoints=[echo_server(),echo_server()]
-    for endpoint in ([] if fault=='rtc' else endpoints):
+    if fault in ('doh','dot'):
+        import dns_tun
+        endpoints=dns_tun.endpoints(sys.modules[__name__])
+    else:
+        endpoints=[echo_server(),echo_server()]
+    for endpoint in ([] if fault in ('rtc','doh','dot') else endpoints):
         u=socketserver.UDPServer(endpoint,UDP)
         threading.Thread(target=u.serve_forever,daemon=True).start()
     if fault:
@@ -843,7 +847,10 @@ try:
         assert subprocess.run(['/bin/launchctl','print',job()],capture_output=True).returncode!=0
         own_job=True
         from types import SimpleNamespace
-        if fault in ('privacy','rtc'):
+        if fault in ('doh','dot'):
+            boot()
+            dns_tun.check(sys.modules[__name__])
+        elif fault in ('privacy','rtc'):
             boot()
             privacy_ice.check(sys.modules[__name__])
         else:

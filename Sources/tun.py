@@ -104,10 +104,47 @@ class ProcessReady:
             self.sender.close()
             self.receiver.close()
 
+DNS_PROVIDERS={'cloudflare':('1.1.1.1','cloudflare-dns.com'),
+               'quad9':('9.9.9.9','dns.quad9.net'),
+               'google':('8.8.8.8','dns.google')}
+
+def encrypted_dns(selection):
+    provider,transport=selection.split('/')
+    ip,host=DNS_PROVIDERS[provider]
+    if transport not in ('https','tls'): raise ValueError('Encrypted DNS required')
+    server=dict(type=transport,tag='secure',server=ip,server_port=443 if transport=='https' else 853,
+                tls=dict(enabled=True,server_name=host),detour='xray')
+    if transport=='https': server['path']='/dns-query'
+    return dict(servers=[server],final='secure')
+
+def protect_dns(config,selection,apps):
+    config['dns']=encrypted_dns(selection)
+    # Explicit addresses prevent automatic handling ahead of process restrictions.
+    inbound=config['inbounds'][0]
+    resolver=ipaddress.ip_address(config['dns']['servers'][0]['server'])
+    if not any(resolver in ipaddress.ip_network(net) for net in inbound['route_address']):
+        raise ValueError('Resolver overlaps an excluded route')
+    inbound.update(dns_mode='native',dns_address=[str(resolver)])
+    guards=[]
+    for path,action in apps.items():
+        if action in ('ASK','REJECT','TCP-ONLY'):
+            guards.append(dict(process_path=[path],port=53,action='reject',
+                               network='udp' if action=='TCP-ONLY' else ['tcp','udp']))
+    if 'ASK' in apps.values():
+        guards.append(dict(process_path_regex=['^/'],port=53,action='hijack-dns'))
+        guards.append(dict(port=53,action='reject'))
+    else:
+        guards.append(dict(port=53,action='hijack-dns'))
+    config['route']['rules'][1:1]=guards
+
 def application_rules(config, raw, uplink, guarded=False, bridge=None):
     if len(raw.encode())>24576:
         raise ValueError('Application rules too large')
     apps=json.loads(raw)
+    if isinstance(apps,dict) and '$dns' in apps:
+        if not guarded: raise ValueError('DNS requires Kill Switch')
+        selection=apps.pop('$dns')
+        protect_dns(config,selection,apps)
     if not isinstance(apps,dict) or len(apps)>32:
         raise ValueError('Invalid application rules')
     if apps: config['route']['find_process']=True
