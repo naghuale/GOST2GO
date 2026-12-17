@@ -22,6 +22,8 @@ def reply(query,index):
     kind=query[end-4:end-2]
     assert kind in (b'\0\1',b'\0\x1c')
     value=socket.inet_pton(socket.AF_INET,'192.0.2.'+str(10+index)) if kind==b'\0\1' else socket.inet_pton(socket.AF_INET6,'2001:db8::'+str(10+index))
+    if kind==b'\0\1' and query[12:end].lower()[18:21]==b'g2g':
+        value=socket.inet_aton('192.0.2.42')
     return query[:2]+b'\x81\x80\0\1\0\1\0\0\0\0'+query[12:end]+b'\xc0\x0c'+kind+b'\0\1\0\0\0\0'+frame(value)
 
 class Resolver(socketserver.BaseRequestHandler):
@@ -180,13 +182,82 @@ assert dns_tun.query(sys.argv[2],sys.argv[3]=='tcp',6,sys.argv[4])==int(sys.argv
           'backup',[r['backup'] for r in rows])
     return all(found) and all(r['backup']==backup for r in rows)
 
+@contextlib.contextmanager
+def system_zone(lab):
+    # Only an isolated suffix. Never replace the default DNS service.
+    from pathlib import Path
+    root=Path('/private/etc/resolver')
+    created=not root.exists()
+    root.mkdir(exist_ok=True)
+    zone='g2g'+os.urandom(6).hex()+'.test'
+    path=root/zone
+    body='nameserver '+lab.ips[0]+'\ntimeout 1\n'
+    def active():
+        data=subprocess.check_output(['/usr/sbin/scutil','--dns'],timeout=3).decode()
+        return any(zone in block and lab.ips[0] in block for block in data.split('resolver #'))
+    with path.open('x') as out: out.write(body)
+    try:
+        lab.wait(active)
+        print('DNS system zone active')
+        yield zone
+    finally:
+        assert path.read_text()==body
+        path.unlink()
+        lab.wait(lambda:not active())
+        if created and not any(root.iterdir()): root.rmdir()
+        print('PASS DNS system zone cleanup')
+
+def system_probe(lab,zone,label,expected):
+    account=pwd.getpwuid(lab.exe.stat().st_uid)
+    assert account.pw_uid>=501
+    name=os.urandom(8).hex()+'.'+zone
+    code="""
+import sys,socket,ssl
+host,target=sys.argv[1:]
+print('started',flush=True)
+try:
+    result=socket.getaddrinfo(host+'.',443,socket.AF_INET,socket.SOCK_STREAM)
+except socket.gaierror:
+    print('blocked',flush=True)
+    sys.exit(0)
+if {r[4][0] for r in result}!={target}: sys.exit(3)
+print('resolved',flush=True)
+with socket.create_connection((target,443),timeout=1) as conn:
+    try: ssl.create_default_context().wrap_socket(conn,server_hostname=host)
+    except OSError: pass # fixture rejects the flow after ClientHello
+"""
+    try:
+        proc=subprocess.run(['/usr/bin/python3','-ISB','-c',code,name,lab.ips[0]],
+            user=account.pw_uid,group=account.pw_gid,extra_groups=[],capture_output=True,timeout=2.5)
+        output=proc.stdout
+        assert proc.returncode==0,(label,proc.returncode)
+    except subprocess.TimeoutExpired as e:
+        output=e.stdout or b''
+    assert output.startswith(b'started')
+    resolved=b'resolved' in output
+    print('DNS system',label,'resolved',resolved)
+    assert resolved==(expected is not None)
+    if label=="TUN-down": return True
+    time.sleep(.15)
+    rows=[r for r in journal(lab) if r['host']==name and r['kind']=='A']
+    daemon=any(r['process']=='mDNSResponder' for r in rows)
+    if expected is None:
+        print('DNS system blocked journal',label,'rows',len(rows),'daemon',daemon)
+        return bool(rows) and all(r['status']!='NOERROR' for r in rows)
+    linked=any(r['process']=='mDNSResponder' and r.get('candidate','').lower().startswith('python')
+               and r['status']=='NOERROR' and r['backup']==(expected==2) for r in rows)
+    print('DNS system journal',label,'rows',len(rows),'daemon',daemon,'linked',linked)
+    return linked
+
 def check(lab):
     attribution=[]
+    system=[]
     tun=lab.tun
     sink,fallback=privacy_ice.sensor()
     cfg=tun.full_config('1.1.1.1,9.9.9.9')
     kind='https' if lab.fault=='doh' else 'tls'
     tun.application_rules(cfg,json.dumps({'$dns':'google/'+kind,'$backup':'quad9','$monitor':'1'}),'',True)
+    cfg['route']['rules'].append(dict(network='tcp',port=443,action='reject'))
     primary,backup=cfg['dns']['servers']
     assert [primary['server'],backup['server']]==['8.8.8.8','9.9.9.9']
     for server in (primary,backup):
@@ -242,7 +313,10 @@ def check(lab):
                        r.get('status') not in ('NOERROR','NXDOMAIN')) for r in matches]
             print('DNS correlated',label,verified)
             if not all(verified): attribution.append(False)
-    with sink:
+        if label in ('A','Smart-B','backup','both-down','primary-restored','Xray-down','TUN-down','TUN-restored'):
+            system.append(system_probe(lab,zone,label,expected))
+            assert not observe(),'system DNS bypass'
+    with sink,system_zone(lab) as zone:
         lab.wait(lambda:at(fallback))
         batch(.25)
         assert observe()=={(ip,n) for ip in lab.ips for n in (6,17)},'sensor control'
@@ -263,6 +337,7 @@ def check(lab):
             try:
                 with tunnel(lab,cfg):
                     lab.wait(lambda:at(name))
+                    time.sleep(2)
                     phase('A',0)
                     old=lab.lab_pid()
                     lab.smart()
@@ -294,6 +369,7 @@ def check(lab):
                 phase('TUN-down')
                 with tunnel(lab,cfg):
                     lab.wait(lambda:at(name))
+                    time.sleep(2)
                     phase('TUN-restored',1)
                     check_clients(False)
             finally:
@@ -305,3 +381,5 @@ def check(lab):
         print('PASS DNS',lab.fault,'launchd failover fallback=0')
         assert len(attribution)==3 and all(attribution),'DNS journal process or resolver mismatch'
         print('PASS DNS attribution TCP UDP')
+        assert len(system)==8 and all(system),'system DNS process correlation'
+        print('PASS DNS system failover, guard and TLS correlation')

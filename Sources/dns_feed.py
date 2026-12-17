@@ -34,8 +34,23 @@ class Journal:
             return json.dumps(dict(total=self.total,failed=self.failed,retries=self.retries,
                                    rows=list(self.rows)),ensure_ascii=False).encode()
 
+    def correlate(self,key,domain):
+        # A later TLS client is evidence of use, not proof it made the lookup.
+        app,process=self.apps.get(key,('',''))
+        if not app or process in ('mDNSResponder','mDNSResponderHelper','dnsproxy'): return
+        now=time.time()
+        with self.lock:
+            for row in self.rows:
+                if not 0<=now-row['stamp']<=3: continue
+                if row['host']!=domain or row['status']!='NOERROR': continue
+                if row['process'] not in ('mDNSResponder','mDNSResponderHelper'): continue
+                if row.get('candidate',app)!=app:
+                    row['candidate']=''
+                else:
+                    row['candidate']=app
+
     def parse(self,line):
-        if 'dns: ' not in line and 'found process path:' not in line and 'inbound connection from' not in line: return
+        if 'sniffed protocol: tls, domain: ' not in line and 'dns: ' not in line and 'found process path:' not in line and 'inbound connection from' not in line: return
         text=re.sub(r'\x1b\[[0-9;]*m','',line).strip()
         match=re.match(r'(INFO|DEBUG|ERROR)\[\d+\] \[(\d+) [^]]+\] (.*)',text)
         if not match: return
@@ -47,6 +62,10 @@ class Journal:
             # executable separately and never send a full process path to the UI.
             self.apps[key]=(Path(path.rsplit('.app/',1)[0]).name[:64],Path(path).name[:64])
             if len(self.apps)>2048: self.apps.popitem(last=False)
+            return
+        tls=re.fullmatch(r'router: sniffed protocol: tls, domain: ([a-zA-Z0-9_.-]{1,253})(?:, client: .*)?',msg)
+        if tls:
+            self.correlate(key,tls[1].rstrip('.').lower())
             return
         if not msg.startswith('dns: ') or level=='INFO': return
         msg=msg[5:]

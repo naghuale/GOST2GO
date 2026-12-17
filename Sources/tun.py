@@ -148,6 +148,9 @@ def protect_dns(config,selection,apps,backup=None,monitor=False):
         guards.append(dict(port=53,action='reject'))
     else:
         guards.append(dict(port=53,action='hijack-dns'))
+    if monitor:
+        # Metadata only, never override the destination or inspect decrypted bytes.
+        guards.append(dict(network='tcp',port=443,action='sniff',sniffer=['tls'],timeout='100ms'))
     config['route']['rules'][1:1]=guards
 
 def application_rules(config, raw, uplink, guarded=False, bridge=None):
