@@ -3,9 +3,12 @@ import os, select, socket, struct, subprocess, threading, time
 
 cookie=b'\x21\x12\xa4\x42'
 v6_fixture=False
+v6_replies=0
 def response(request, index):
     if len(request)<20 or request[:2]!=b'\0\1' or request[4:8]!=cookie: return None
     if v6_fixture:
+        global v6_replies
+        v6_replies+=1
         addr=socket.inet_pton(socket.AF_INET6,'2001:db8:2::'+str(11+index))
         return (b'\x01\x01\0\x18'+request[4:20]+b'\0\x20\0\x14\0\2'+
                 struct.pack('!H',54321^0x2112)+bytes(a^b for a,b in zip(addr,request[4:20])))
@@ -30,6 +33,9 @@ def check(lab):
     inbound=cfg['inbounds'][0]
     assert all(ip+suffix in inbound['route_address'] for ip,suffix in zip(tun.STUN_PROBES,('/32','/128')))
     inbound['route_address']=[lab.ips[0]+'/32',lab.ips[1]+'/128']
+    # Give the synthetic WebKit network a routed test source instead of a ULA.
+    if lab.fault=='privacy':
+        inbound['address']=[inbound['address'][0],'2001:db8:2::1/128']
     name=inbound['interface_name']
     tun.application_rules(cfg,'{}','',True)
     rule=tun.guard_rules(name,'1.1.1.1,9.9.9.9','443,443').splitlines()[1]
@@ -62,7 +68,9 @@ def check(lab):
         print('PASS',label,'STUN IPv4+IPv6 exit',expected,'fallback=0')
     def web(index):
         global v6_fixture
+        complete=True
         for family in ('v4','v6'):
+            before=v6_replies
             tun.inspect_guard()
             assert tun.family_paths(name,lab.ips)==[True,True]
             v6_fixture=family=='v6'
@@ -70,10 +78,13 @@ def check(lab):
                 code=subprocess.run(['/usr/bin/sudo','-n','-u',lab.username,'-H',str(lab.base/'webkit'),family],timeout=18).returncode
             finally:
                 v6_fixture=False
-            print('WebKit srflx',family,code)
+            print('WebKit srflx',family,code,'IPv6 responses',v6_replies-before)
             assert not observe(), 'WebKit on fallback'
-            assert code==11+index,'missing or incorrect WebKit exit'
-        return True
+            if family=='v6' and code==3:
+                complete=False
+            else:
+                assert code==11+index,'missing or incorrect WebKit exit'
+        return complete
     with sink:
         lab.wait(lambda:at(fallback))
         for ip in lab.ips: probe(ip)
@@ -121,3 +132,4 @@ def check(lab):
         phase('TUN offline')
         assert tun.read_paths()=='unknown'
         print('WebKit confirmed A and B:',a and b)
+        assert a and b,'WebKit did not return IPv6 candidates'
