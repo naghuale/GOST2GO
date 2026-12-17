@@ -21,6 +21,7 @@ class Journal:
         self.backup=backup
         self.lock=threading.Lock()
         self.apps=collections.OrderedDict()
+        self.families=collections.OrderedDict()
         self.reset()
 
     def reset(self):
@@ -43,19 +44,30 @@ class Journal:
             for row in self.rows:
                 if not 0<=now-row['stamp']<=3: continue
                 if row['host']!=domain or row['status']!='NOERROR': continue
-                if row['process'] not in ('mDNSResponder','mDNSResponderHelper'): continue
+                # IPv6 UDP owners may be unavailable on Darwin. Keep the DNS
+                # owner empty. The later TLS client is only a display hint.
+                if row['process'] not in ('mDNSResponder','mDNSResponderHelper'):
+                    if row['process'] or row['family']!=6: continue
                 if row.get('candidate',app)!=app:
                     row['candidate']=''
                 else:
                     row['candidate']=app
 
     def parse(self,line):
-        if 'sniffed protocol: tls, domain: ' not in line and 'dns: ' not in line and 'found process path:' not in line and 'inbound connection from' not in line: return
+        if 'sniffed protocol: tls, domain: ' not in line and 'dns: ' not in line and 'found process path:' not in line and 'inbound' not in line: return
         text=re.sub(r'\x1b\[[0-9;]*m','',line).strip()
         match=re.match(r'(INFO|DEBUG|ERROR)\[\d+\] \[(\d+) [^]]+\] (.*)',text)
         if not match: return
         level,key,msg=match.groups()
-        if 'inbound connection from' in msg: self.apps.pop(key,None)
+        if msg.startswith('inbound'):
+            if 'connection from ' in msg:
+                self.apps.pop(key,None)
+                self.families.pop(key,None)
+            dest=re.search(r'connection to (\S+):53$',msg)
+            if dest:
+                self.families[key]=6 if ':' in dest[1] else 4
+                if len(self.families)>2048: self.families.popitem(last=False)
+            return
         if msg.startswith('router: found process path: '):
             path=msg.split('path: ',1)[1].split(', user')[0]
             # A helper such as Python.app can live inside Xcode.app. Preserve the
@@ -78,7 +90,7 @@ class Journal:
         with self.lock:
             if start:
                 self.total+=1
-                row=dict(id=self.total,host=host,kind=start[2],app=self.apps.get(key,('',''))[0],process=self.apps.get(key,('',''))[1],stamp=time.time(),
+                row=dict(id=self.total,family=self.families.get(key),host=host,kind=start[2],app=self.apps.get(key,('',''))[0],process=self.apps.get(key,('',''))[1],stamp=time.time(),
                          status='…',ms=0,backup=False)
                 if len(self.rows)==200:
                     old=self.rows[-1]

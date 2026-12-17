@@ -214,20 +214,30 @@ def system_probe(lab,zone,label,expected):
     assert account.pw_uid>=501
     name=os.urandom(8).hex()+'.'+zone
     code="""
-import sys,socket,ssl
+import ctypes as c,select,socket,sys
 host,target=sys.argv[1:]
-print('started',flush=True)
+dns=c.CDLL('/usr/lib/libSystem.B.dylib')
+ref=c.c_void_p()
+callback=c.CFUNCTYPE(None,c.c_void_p,c.c_uint32,c.c_uint32,c.c_int32,c.c_char_p,
+                     c.c_uint16,c.c_uint16,c.c_uint16,c.c_void_p,c.c_uint32,c.c_void_p)
+@callback
+def answer(service,flags,interface,error,name,kind,rrclass,size,data,ttl,ctx):
+    if error:
+        print('blocked',flush=True)
+    elif kind==28 and size==16 and c.string_at(data,size)==socket.inet_pton(socket.AF_INET6,target):
+        print('resolved',flush=True)
+    else:
+        print('unexpected',flush=True)
+query=dns.DNSServiceQueryRecord
+query.argtypes=[c.POINTER(c.c_void_p),c.c_uint32,c.c_uint32,c.c_char_p,c.c_uint16,c.c_uint16,callback,c.c_void_p]
+assert query(c.byref(ref),0,0,(host+'.').encode(),28,1,answer,None)==0
 try:
-    result=socket.getaddrinfo(host+'.',443,socket.AF_INET6,socket.SOCK_STREAM)
-except socket.gaierror:
-    print('blocked',flush=True)
-    sys.exit(0)
-addresses={socket.inet_pton(socket.AF_INET6,r[4][0].split('%')[0]) for r in result}
-if addresses!={socket.inet_pton(socket.AF_INET6,target)}:
-    print('unexpected',len(addresses),flush=True)
-    sys.exit(0)
-print('resolved',flush=True)
-
+    fd=dns.DNSServiceRefSockFD(ref)
+    assert fd>=0
+    print('started',flush=True)
+    if select.select([fd],[],[],2)[0]: assert dns.DNSServiceProcessResult(ref)==0
+finally:
+    dns.DNSServiceRefDeallocate(ref)
 """
     try:
         proc=subprocess.run(['/usr/bin/python3','-ISB','-c',code,name,lab.ips[1]],
@@ -243,6 +253,8 @@ print('resolved',flush=True)
     if label=="TUN-down": return valid
     time.sleep(.15)
     rows=[r for r in journal(lab) if r['host']==name and r['kind']=='AAAA']
+    print('DNS AAAA IPv6 transport',label,[r.get('family') for r in rows])
+    valid=valid and all(r.get('family')==6 for r in rows)
     daemon=any(r['process']=='mDNSResponder' for r in rows)
     if expected is None:
         print('DNS system blocked journal',label,'rows',len(rows),'daemon',daemon)
@@ -305,9 +317,11 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as conn:
     if label=='TUN-down': return True
     time.sleep(.2)
     rows=[r for r in journal(lab) if r['host'] in names and r['kind']=='A']
+    print('DNS A IPv6 transport',label,[r.get('family') for r in rows])
+    if not all(r.get('family')==6 for r in rows): return False
     if expected is None:
         return set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
-    linked=[any(r['host']==name and r['process']=='mDNSResponder' and r['status']=='NOERROR'
+    linked=[any(r['host']==name and r['process'] in ('mDNSResponder','') and r['status']=='NOERROR'
                 and r['backup']==(expected==2) and
                 (r.get('candidate')=='' if shared else r.get('candidate','').lower().startswith(app))
                 for r in rows) for name,app in zip(names,('python','dnsclient15'))]
@@ -370,12 +384,12 @@ def check(lab):
               'answers/refused',[(s.answers,s.refused) for s in lab.resolvers])
         assert not found and results==[expected]*4
         assert not any(s.invalid for s in lab.resolvers)
-        if label in ('backup','both-down','backup-restored','primary-restored'):
+        if label in ('A','Smart-B','backup','both-down','backup-restored','primary-restored'):
             # HTTP/2 can close multiple streams on one failed connection. Correlate
             # each client request with the journal instead of counting connections.
             rows={r['host']:r for r in journal(lab)}
             matches=[rows.get(t+'.test',{}) for t in tokens]
-            verified=[r.get('backup')==(label!='primary-restored') and
+            verified=[r.get('backup')==(label in ('backup','both-down','backup-restored')) and
                       (r.get('status')=='NOERROR' if expected is not None else
                        r.get('status') not in ('NOERROR','NXDOMAIN')) for r in matches]
             print('DNS correlated',label,verified)
@@ -416,10 +430,13 @@ def check(lab):
                     phase('Smart-B',1)
                     check_clients(False)
                     main,spare=lab.resolvers[1:]
-                    assert spare.answers==0
+                    # Background queries can reach backup during Smart restart.
+                    # Foreground replies and their journal flags are checked per name.
+                    print('DNS backup answers before outage',spare.answers)
+                    prior=spare.answers
                     main.down.set()
                     phase('backup',2)
-                    assert main.refused>0 and spare.answers>=4
+                    assert main.refused>0 and spare.answers>=prior+4
                     check_clients(True)
                     spare.down.set()
                     counters=[s.refused for s in (main,spare)]
