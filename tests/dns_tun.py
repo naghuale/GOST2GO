@@ -422,6 +422,91 @@ def owned_default(lab,cfg,old):
             lab.wait(lambda:lab.tun.default_resolvers()==old)
             print('PASS DNS session released')
 
+@contextlib.contextmanager
+def network_change(lab):
+    assert os.uname().machine=='arm64'
+    with subprocess.Popen([lab.base/'DNSNetwork18','github-arm64-dns18'],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as helper:
+        try:
+            assert select.select([helper.stdout],[],[],5)[0] and helper.stdout.readline()==b'ready\n'
+            yield
+        finally:
+            helper.stdin.close()
+            assert helper.wait(timeout=5)==0
+
+def test_transitions(lab,cfg,observe,owner,zone):
+    app,folder,target=owner
+    tun=lab.tun
+    name=cfg['inbounds'][0]['interface_name']
+    label,key=tun.dns_service(folder)
+    watcher=tun.dns_job_pid('system/'+label)
+    core=tun.dns_job_pid(target)
+    def protected():
+        return tun.default_resolvers()==[lab.ips[1]] and tun.dns_key_active(key)
+    def command(value):
+        app.stdin.write(value+b'\n')
+        app.stdin.flush()
+        assert select.select([app.stdout],[],[],4)[0] and app.stdout.readline()==value+b'\n'
+    def check_dns(stage):
+        tun.inspect_guard()
+        assert protected()
+        assert system_probe(lab,zone,stage,1)
+        assert concurrent_clients(lab,zone,stage,1)
+        assert not observe(),stage+' bypass'
+        print('PASS DNS',stage,'system A AAAA fallback=0')
+    def probes(expected):
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            jobs=[pool.submit(query,ip,tcp,1) for ip in lab.ips for tcp in (False,True)]
+            assert [job.result() for job in jobs]==[expected]*4
+        assert not observe(),'transition bypass'
+    with network_change(lab):
+        time.sleep(.5)
+        check_dns('network-change')
+        command(b'sleep')
+        os.kill(app.pid,signal.SIGSTOP)
+        try:
+            probes(1)
+            assert protected()
+            started=time.monotonic()
+            assert tun.dns_job_pid(target)==core
+            os.kill(core,signal.SIGKILL)
+            lab.wait(lambda:not tun.dns_key_active(key) and tun.default_resolvers()==[lab.ips[0]])
+            print('PASS DNS sing-box crash network DNS restored ms',round(1000*(time.monotonic()-started)))
+            lab.wait(lambda:all(r.get('interface')!=name for r in lab.routes()))
+            tun.inspect_guard()
+            probes(None)
+            print('PASS DNS crash PF IPv4 IPv6 TCP UDP blocked')
+            # This resolver is the controlled IPv4 sink, never runner DNS.
+            assert tun.default_resolvers()==[lab.ips[0]]
+            assert system_probe(lab,zone,'TUN-down',None)
+            assert concurrent_clients(lab,zone,'TUN-down',None)
+            assert not observe(),'system queries escaped during crash'
+        finally:
+            if app.poll() is None: os.kill(app.pid,signal.SIGCONT)
+        command(b'wake')
+        tun.inspect_guard()
+        probes(None)
+        print('PASS DNS simulated wake while TUN down blocked')
+        started=time.monotonic()
+        result=tun.launch('kickstart',target)
+        assert result.returncode==0,'test TUN restart failed'
+        lab.wait(protected)
+        assert tun.dns_job_pid(target)!=core and tun.dns_job_pid('system/'+label)==watcher
+        print('PASS DNS automatic reattach ms',round(1000*(time.monotonic()-started)))
+        with ingress(lab,name):
+            time.sleep(1)
+            check_dns('TUN-restarted')
+            command(b'sleep')
+            os.kill(app.pid,signal.SIGSTOP)
+            try:
+                probes(1)
+            finally:
+                os.kill(app.pid,signal.SIGCONT)
+            command(b'wake')
+            check_dns('wake-restored')
+    assert protected() and not observe()
+    print('PASS DNS underlying network reverted')
+
 def test_default(lab,cfg,observe):
     # No supplemental zone for these names. Require macOS to select only the
     # lab address before asking the system APIs. Never probe the old resolver.
@@ -451,6 +536,7 @@ def test_default(lab,cfg,observe):
                 print('PASS DNS default outage no replies fallback=0')
             finally:
                 for server in lab.resolvers: server.down.clear()
+            test_transitions(lab,native,observe,owner,zone)
             app,folder,target=owner
             _,key=lab.tun.dns_service(folder)
             core=lab.tun.dns_job_pid(target)

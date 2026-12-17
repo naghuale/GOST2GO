@@ -387,9 +387,29 @@ def release_guard():
 # The Dynamic Store session belongs to this one-shot launchd job. The DNS
 # entry disappears even on SIGKILL. Never write network service preferences.
 DNS_LEASE = r"""
-import contextlib,ctypes as c,os,plistlib,select,sys
+import contextlib,ctypes as c,hashlib,os,plistlib,re,select,subprocess,sys,time
 if os.geteuid()!=0: sys.exit(1)
 owner,core=map(int,sys.argv[1:3])
+job,job_path,interface,anchor,fingerprint=sys.argv[5:10]
+def output(*args):
+    return subprocess.check_output(args,stderr=subprocess.DEVNULL,text=True,timeout=2,
+                                   env={'PATH':'/usr/bin:/bin:/sbin:/usr/sbin','LC_ALL':'C'})
+
+def replacement():
+    # Only follow the original launchd service, never a PID found by name.
+    state=output('/bin/launchctl','print',job)
+    if not re.search(r'(?m)^\s*path = '+re.escape(job_path)+r'\s*$',state): return None
+    match=re.search(r'(?m)^\s*pid = (\d+)\s*$',state)
+    if not match or int(match[1])==core: return None
+    addr=sys.argv[4]
+    route=output('/sbin/route','-n','get',*(['-inet6'] if ':' in addr else []),addr)
+    if not re.search(r'(?m)^\s*interface: '+re.escape(interface)+r'\s*$',route): return None
+    if 'Status: Enabled' not in output('/sbin/pfctl','-si'): return None
+    if 'anchor "com.apple/*"' not in output('/sbin/pfctl','-sr'): return None
+    rules=output('/sbin/pfctl','-a',anchor,'-sr')
+    if hashlib.sha256(rules.encode()).hexdigest()!=fingerprint: return None
+    return int(match[1])
+
 with contextlib.closing(select.kqueue()) as queue:
     events=[select.kevent(pid,filter=select.KQ_FILTER_PROC,
             flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
@@ -409,14 +429,34 @@ with contextlib.closing(select.kqueue()) as queue:
         result=function(cf,'CFPropertyListCreateWithData',ptr,ptr,ptr,c.c_ulong,ptr,ptr)(None,raw,0,None,None)
         if not result: sys.exit(3)
         return result
-    store=function(sc,'SCDynamicStoreCreate',ptr,ptr,ptr,ptr,ptr)(None,obj('GOST2GO DNS'),None,None)
+    create=function(sc,'SCDynamicStoreCreate',ptr,ptr,ptr,ptr,ptr)
+    title=obj('GOST2GO DNS')
     key=obj(sys.argv[3])
     policy=obj(dict(ServerAddresses=[sys.argv[4]],SupplementalMatchDomains=[''],
                     SearchOrder=1,SupplementalMatchOrders=[1],ServerTimeout=1))
     add=function(sc,'SCDynamicStoreAddTemporaryValue',c.c_ubyte,ptr,ptr,ptr)
-    if not store or queue.control([],2,0) or not add(store,key,policy): sys.exit(4)
-    queue.control([],2,None)
-    function(cf,'CFRelease',None,ptr)(store)
+    while True:
+        store=create(None,title,None,None)
+        if not store or queue.control([],2,0) or not add(store,key,policy): sys.exit(4)
+        ended=queue.control([],2,None)
+        function(cf,'CFRelease',None,ptr)(store)
+        if any(event.ident==owner for event in ended): break
+        # A stopped core must not keep its DNS override. Watch the app even
+        # while waiting for launchd, and never start or resurrect the tunnel.
+        deadline=time.monotonic()+60
+        while time.monotonic()<deadline:
+            if queue.control([],1,.25): sys.exit(0)
+            try:
+                new=replacement()
+                if not new: continue
+                watch=select.kevent(new,filter=select.KQ_FILTER_PROC,
+                    flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
+                if queue.control([watch],2,0): sys.exit(0)
+                core=new
+                break
+            except (OSError,subprocess.SubprocessError):
+                continue
+        else: break
 """
 
 def dns_service(folder):
@@ -443,7 +483,11 @@ def begin_dns(folder,owner,tun_job,name,ip):
     if uid<501 or uid!=os.stat('/dev/console').st_uid: raise RuntimeError('DNS app owner changed')
     label,key=dns_service(folder)
     path=folder/'dns-session.plist'
-    args=['/usr/bin/python3','-ISBu','-c',DNS_LEASE,str(owner),str(dns_job_pid(tun_job)),key,ip]
+    guard=json.loads((BASE/'guard.json').read_text())
+    path_match=re.search(r'(?m)^\s*path = (.+)$',launch('print',tun_job).stdout)
+    if not path_match: raise RuntimeError('Cannot identify TUN service')
+    args=['/usr/bin/python3','-ISBu','-c',DNS_LEASE,str(owner),str(dns_job_pid(tun_job)),key,ip,
+          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint']]
     with path.open('xb') as f:
         os.fchmod(f.fileno(),0o600)
         plistlib.dump(dict(Label=label,ProgramArguments=args,RunAtLoad=True,
