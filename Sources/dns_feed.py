@@ -44,10 +44,10 @@ class Journal:
             for row in self.rows:
                 if not 0<=now-row['stamp']<=3: continue
                 if row['host']!=domain or row['status']!='NOERROR': continue
-                # IPv6 UDP owners may be unavailable on Darwin. Keep the DNS
+                # UDP owners of either family can be missing after a TUN restart. Keep the DNS
                 # owner empty. The later TLS client is only a display hint.
                 if row['process'] not in ('mDNSResponder','mDNSResponderHelper'):
-                    if row['process'] or row['family']!=6: continue
+                    if row['process'] or row['family'] not in (4,6): continue
                 if row.get('candidate',app)!=app:
                     row['candidate']=''
                 else:

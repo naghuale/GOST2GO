@@ -183,7 +183,7 @@ def tunnel(lab,cfg):
     label='local.gost2go.dns.'+os.environ['LAB_ID']
     job=lab.base/'dns.plist'
     job.write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=args,
-        WorkingDirectory=str(lab.base),RunAtLoad=True)))
+        WorkingDirectory=str(lab.base),RunAtLoad=True,**tun.dns_launch_policy())))
     job.chmod(0o600)
     target='system/'+label
     def ctl(*args):

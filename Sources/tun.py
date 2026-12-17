@@ -526,6 +526,11 @@ def dns_job_pid(target):
     if result.returncode or not match: raise RuntimeError('DNS session process unavailable')
     return int(match[1])
 
+def dns_launch_policy():
+    # Keep launchd from delaying a second recovery behind its own throttle.
+    # The watcher separately enforces a three-second gap and three starts/min.
+    return dict(ThrottleInterval=1)
+
 def begin_dns(folder,owner,tun_job,name,ip):
     inspect_guard()
     if not isinstance(owner,int) or owner<=1 or route_to(ip).get('interface')!=name:
@@ -755,7 +760,8 @@ def main():
         job=folder/'job.plist'
         job.write_bytes(plistlib.dumps(dict(Label=LABEL,ProgramArguments=launch_args(config,exe,cfg,process),
             EnvironmentVariables=ask_environment(config) if action=='guard' else {},
-            RunAtLoad=True,WorkingDirectory=str(folder),StandardErrorPath=str(folder/'error.log'))))
+            RunAtLoad=True,WorkingDirectory=str(folder),StandardErrorPath=str(folder/'error.log'),
+            **(dns_launch_policy() if dns_ip else {}))))
         if full:
             check_listener(process)
             before={ip:route_to(ip) for ip in [*targets,*probes(target)]}
