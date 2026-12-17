@@ -152,7 +152,7 @@ def identify(lab,backup):
     tokens=[os.urandom(8).hex() for _ in range(2)]
     index=2 if backup else 1
     assert query(lab.ips[0],True,6,tokens[0])==index
-    answer=subprocess.check_output(['/usr/bin/dig','-r','+tcp','+short','+tries=1','+time=6',
+    answer=subprocess.check_output(['/usr/bin/dig','+tcp','+short','+tries=1','+time=6',
         '@'+lab.ips[0],tokens[1]+'.test.','A'],timeout=8)
     assert answer.strip()==('192.0.2.'+str(10+index)).encode()
     def matched():
