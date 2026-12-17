@@ -309,7 +309,7 @@ final class ControlModel: ObservableObject {
                     try ProfileVault(home: home).transfer(version, restore: action == "restore")
                     msg = action == "restore" ? "JSON restored · Keychain backup retained" : "Saved profile moved to Keychain"
                 } else if key=="tun" {
-                    let source=try String(contentsOf:helper,encoding:.utf8)
+                    let source="DNS_APP_PID=\(ProcessInfo.processInfo.processIdentifier)\n"+(try String(contentsOf:helper,encoding:.utf8))
                     let apple="""
                     on run argv
                         set cmd to "/usr/bin/python3 -I -c"

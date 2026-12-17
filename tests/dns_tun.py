@@ -397,36 +397,42 @@ def local_probe(lab,host):
     print('PASS DNS local A AAAA upstream=0')
 
 @contextlib.contextmanager
-def temporary_default(lab):
-    assert os.uname().machine=='arm64' and lab.ips[1]=='2001:db8:1::42'
-    with subprocess.Popen([lab.base/'DNSDefault16','github-arm64-dns16'],
-                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as helper:
+def owned_default(lab,cfg,old):
+    import tempfile
+    from pathlib import Path
+    account=pwd.getpwuid(lab.exe.stat().st_uid)
+    name=cfg['inbounds'][0]['interface_name']
+    target='system/local.gost2go.dns.'+os.environ['LAB_ID']
+    with tempfile.TemporaryDirectory(prefix='session-',dir=lab.base) as tmp, subprocess.Popen(
+            [lab.base/'DNSOwner17'],user=account.pw_uid,group=account.pw_gid,extra_groups=[],
+            stdin=subprocess.PIPE,stdout=subprocess.PIPE) as app:
+        folder=Path(tmp)
         try:
-            assert select.select([helper.stdout],[],[],5)[0] and helper.stdout.readline()==b'ready\n'
-            print('DNS temporary service active')
-            try: lab.wait(lambda:lab.tun.default_resolvers()==[lab.ips[1]])
-            except AssertionError:
-                data=subprocess.check_output(['/usr/sbin/scutil','--dns'],text=True,timeout=3)
-                print('DNS default mismatch, lab servers in non-scoped list',
-                      data.split('DNS configuration (for ')[0].count(lab.ips[1]))
-                raise
-            yield
+            assert select.select([app.stdout],[],[],5)[0] and int(app.stdout.readline())==app.pid
+            lab.tun.begin_dns(folder,app.pid,target,name,lab.ips[1])
+            print('PASS DNS production session started')
+            yield app,folder,target
         finally:
-            helper.stdin.close()
-            assert helper.wait(timeout=5)==0
-            print('PASS DNS temporary service removed')
+            app.stdin.close()
+            try: app.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                app.wait()
+            lab.tun.end_dns(folder)
+            lab.wait(lambda:lab.tun.default_resolvers()==old)
+            print('PASS DNS session released')
 
 def test_default(lab,cfg,observe):
     # No supplemental zone for these names. Require macOS to select only the
     # lab address before asking the system APIs. Never probe the old resolver.
     import copy
     native=copy.deepcopy(cfg)
-    native['inbounds'][0].update(dns_mode='native',dns_address=[lab.ips[1]])
+    assert native['inbounds'][0]['dns_mode']=='disabled'
     old=lab.tun.default_resolvers()
     assert old and lab.ips[1] not in old
     zone='g2g'+os.urandom(6).hex()+'.test'
     try:
-        with tunnel(lab,native),temporary_default(lab):
+        with tunnel(lab,native),owned_default(lab,native,old) as owner:
             lab.tun.inspect_guard()
             lab.wait(lambda:lab.tun.default_resolvers()==[lab.ips[1]])
             print('PASS DNS default selected IPv6')
@@ -445,6 +451,32 @@ def test_default(lab,cfg,observe):
                 print('PASS DNS default outage no replies fallback=0')
             finally:
                 for server in lab.resolvers: server.down.clear()
+            app,folder,target=owner
+            _,key=lab.tun.dns_service(folder)
+            core=lab.tun.dns_job_pid(target)
+            started=time.monotonic()
+            app.kill()
+            assert app.wait(timeout=3)==-signal.SIGKILL
+            lab.wait(lambda:not lab.tun.dns_key_active(key) and lab.tun.default_resolvers()==old)
+            elapsed=round(1000*(time.monotonic()-started))
+            lab.tun.inspect_guard()
+            assert lab.tun.dns_job_pid(target)==core
+            assert not observe(),'app crash bypass'
+            print('PASS DNS app crash restored ms',elapsed,'PF active TUN unchanged')
+            # Do not query the runner's restored resolver. Probe only the two
+            # controlled destinations and check the independent fallback sink.
+            results=[query(ip,tcp,3) for ip in lab.ips for tcp in (False,True)]
+            print('DNS post-crash direct v4/v6 UDP/TCP',results)
+            assert results==[1]*4 and not observe()
+        with tunnel(lab,native):
+            with owned_default(lab,native,old) as (app,folder,target):
+                assert lab.tun.default_resolvers()==[lab.ips[1]]
+                lab.tun.end_dns(folder)
+                lab.wait(lambda:lab.tun.default_resolvers()==old)
+                assert app.poll() is None
+                lab.tun.inspect_guard()
+                print('PASS DNS normal stop restored')
+        assert not observe(),'stop bypass'
     finally:
         lab.wait(lambda:lab.tun.default_resolvers()==old)
         print('PASS DNS default restored')

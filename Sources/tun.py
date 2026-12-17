@@ -384,7 +384,99 @@ def release_guard():
     MARKER.unlink(missing_ok=True)
     path.unlink()
 
+# The Dynamic Store session belongs to this one-shot launchd job. The DNS
+# entry disappears even on SIGKILL. Never write network service preferences.
+DNS_LEASE = r"""
+import contextlib,ctypes as c,os,plistlib,select,sys
+if os.geteuid()!=0: sys.exit(1)
+owner,core=map(int,sys.argv[1:3])
+with contextlib.closing(select.kqueue()) as queue:
+    events=[select.kevent(pid,filter=select.KQ_FILTER_PROC,
+            flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
+            for pid in (owner,core)]
+    if queue.control(events,2,0): sys.exit(2)
+    cf=c.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
+    sc=c.CDLL('/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration')
+    ptr=c.c_void_p
+    def function(lib,name,result,*args):
+        f=getattr(lib,name)
+        f.restype=result
+        f.argtypes=args
+        return f
+    def obj(value):
+        data=plistlib.dumps(value)
+        raw=function(cf,'CFDataCreate',ptr,ptr,c.c_char_p,c.c_long)(None,data,len(data))
+        result=function(cf,'CFPropertyListCreateWithData',ptr,ptr,ptr,c.c_ulong,ptr,ptr)(None,raw,0,None,None)
+        if not result: sys.exit(3)
+        return result
+    store=function(sc,'SCDynamicStoreCreate',ptr,ptr,ptr,ptr,ptr)(None,obj('GOST2GO DNS'),None,None)
+    key=obj(sys.argv[3])
+    policy=obj(dict(ServerAddresses=[sys.argv[4]],SupplementalMatchDomains=[''],
+                    SearchOrder=1,SupplementalMatchOrders=[1],ServerTimeout=1))
+    add=function(sc,'SCDynamicStoreAddTemporaryValue',c.c_ubyte,ptr,ptr,ptr)
+    if not store or queue.control([],2,0) or not add(store,key,policy): sys.exit(4)
+    queue.control([],2,None)
+    function(cf,'CFRelease',None,ptr)(store)
+"""
+
+def dns_service(folder):
+    label='local.gost2go.dns-session.'+folder.name
+    return label,'State:/Network/Service/'+label+'/DNS'
+
+def dns_key_active(key):
+    out=subprocess.check_output(['/usr/sbin/scutil'],input='show '+key+'\n',stderr=subprocess.STDOUT,text=True,timeout=3)
+    if 'No such key' in out: return False
+    if '<dictionary>' in out: return True
+    raise RuntimeError('Cannot verify temporary DNS')
+
+def dns_job_pid(target):
+    result=launch('print',target)
+    match=re.search(r'(?m)^\s*pid = (\d+)\s*$',result.stdout)
+    if result.returncode or not match: raise RuntimeError('DNS session process unavailable')
+    return int(match[1])
+
+def begin_dns(folder,owner,tun_job,name,ip):
+    inspect_guard()
+    if not isinstance(owner,int) or owner<=1 or route_to(ip).get('interface')!=name:
+        raise RuntimeError('DNS requires an active app and TUN route')
+    uid=int(subprocess.check_output(['/bin/ps','-p',str(owner),'-o','uid='],timeout=3))
+    if uid<501 or uid!=os.stat('/dev/console').st_uid: raise RuntimeError('DNS app owner changed')
+    label,key=dns_service(folder)
+    path=folder/'dns-session.plist'
+    args=['/usr/bin/python3','-ISBu','-c',DNS_LEASE,str(owner),str(dns_job_pid(tun_job)),key,ip]
+    with path.open('xb') as f:
+        os.fchmod(f.fileno(),0o600)
+        plistlib.dump(dict(Label=label,ProgramArguments=args,RunAtLoad=True,
+                           WorkingDirectory=str(folder)),f)
+    if launch('bootstrap','system',str(path)).returncode: raise RuntimeError('DNS session start failed')
+    for _ in range(40):
+        if dns_key_active(key) and default_resolvers()==[ip]:
+            dns_job_pid('system/'+label)
+            return
+        time.sleep(.15)
+    raise RuntimeError('macOS did not select the protected DNS resolver')
+
+def end_dns(folder):
+    path=folder/'dns-session.plist'
+    if not path.exists(): return
+    label,key=dns_service(folder)
+    target='system/'+label
+    state=launch('print',target)
+    if not state.returncode:
+        if str(path) not in state.stdout or launch('bootout',target).returncode:
+            raise RuntimeError('Cannot release DNS session')
+    elif state.returncode!=113:
+        raise RuntimeError('Cannot inspect DNS session')
+    for _ in range(40):
+        if not dns_key_active(key) and launch('print',target).returncode==113:
+            path.unlink()
+            return
+        time.sleep(.1)
+    raise RuntimeError('DNS release pending, Kill Switch retained')
+
 def stop(emergency=False):
+    for folder in BASE.glob('session-*'):
+        end_dns(folder)
     if job_active():
         result=launch('bootout',JOB)
         if result.returncode:
@@ -547,6 +639,12 @@ def main():
         if len(sys.argv)==10:
             if action!='guard' or len(targets)!=2: raise ValueError('Expected guarded pair')
             guarded_udp(config,int(sys.argv[9]))
+    dns_ip=None
+    if action=='guard' and 'dns' in config:
+        # Exactly one owner writes DNS. Interception remains the port 53 rule.
+        inbound=config['inbounds'][0]
+        dns_ip=inbound.pop('dns_address')[0]
+        inbound['dns_mode']='disabled'
     name=config["inbounds"][0]["interface_name"]
     readiness=ProcessReady(config) if full and config['route'].get('find_process') else None
     folder=Path(tempfile.mkdtemp(dir=BASE,prefix='session-'))
@@ -586,6 +684,8 @@ def main():
                 raise RuntimeError('Full TUN route check failed')
             if action=='guard':
                 inspect_guard()
+                if dns_ip:
+                    begin_dns(folder,globals().get('DNS_APP_PID'),JOB,name,dns_ip)
                 if len(targets)==2:
                     marker=BASE/'pair.tmp'
                     with marker.open('x') as out:
