@@ -112,14 +112,6 @@ def default_resolvers():
     data=subprocess.check_output(['/usr/sbin/scutil','--dns'],text=True,timeout=3)
     return parse_resolvers(data)
 
-def parse_resolvers(data):
-    section=data.split('DNS configuration (for ')[0]
-    for block in re.split(r'(?m)^resolver #\d+\s*$',section)[1:]:
-        if re.search(r'(?m)^\s*domain\s*:',block): continue
-        addresses=re.findall(r'(?m)^\s*nameserver\[\d+\]\s*:\s*(\S+)',block)
-        if addresses: return list(dict.fromkeys(addresses))
-    return []
-
 def local_records(raw):
     if not isinstance(raw,str) or len(raw)>4096: raise ValueError('Invalid local DNS table')
     records={}
@@ -386,8 +378,19 @@ def release_guard():
 
 # The Dynamic Store session belongs to this one-shot launchd job. The DNS
 # entry disappears even on SIGKILL. Never write network service preferences.
-DNS_LEASE = r"""
-import contextlib,ctypes as c,hashlib,os,plistlib,re,select,subprocess,sys,time
+RESOLVER_PARSER = r"""
+def parse_resolvers(data):
+    section=data.split('DNS configuration (for ')[0]
+    for block in re.split(r'(?m)^resolver #\d+\s*$',section)[1:]:
+        if re.search(r'(?m)^\s*domain\s*:',block): continue
+        addresses=re.findall(r'(?m)^\s*nameserver\[\d+\]\s*:\s*(\S+)',block)
+        if addresses: return list(dict.fromkeys(addresses))
+    return []
+
+"""
+exec(RESOLVER_PARSER)
+DNS_LEASE = RESOLVER_PARSER + r"""
+import contextlib,ctypes as c,hashlib,ipaddress,os,plistlib,re,select,subprocess,sys,time
 if os.geteuid()!=0: sys.exit(1)
 owner,core=map(int,sys.argv[1:3])
 job,job_path,interface,anchor,fingerprint=sys.argv[5:10]
@@ -397,21 +400,41 @@ def output(*args):
     # Match pf() exactly, including any pfctl diagnostics in the saved hash.
     return result.stdout+result.stderr if args[0]=="/sbin/pfctl" else result.stdout
 
-def replacement():
-    # Only follow the original launchd service, never a PID found by name.
-    state=output('/bin/launchctl','print',job)
-    if not re.search(r'(?m)^\s*path = '+re.escape(job_path)+r'\s*$',state): return None
-    match=re.search(r'(?m)^\s*pid = (\d+)\s*$',state)
-    if not match or int(match[1])==core: return None
-    addr=sys.argv[4]
-    route=output('/sbin/route','-n','get',*(['-inet6'] if ':' in addr else []),addr)
-    if not re.search(r'(?m)^\s*interface: '+re.escape(interface)+r'\s*$',route): return None
-    if 'Status: Enabled' not in output('/sbin/pfctl','-si'): return None
-    if 'anchor "com.apple/*"' not in output('/sbin/pfctl','-sr'): return None
+def guarded():
+    if 'Status: Enabled' not in output('/sbin/pfctl','-si'): return False
+    if 'anchor "com.apple/*"' not in output('/sbin/pfctl','-sr'): return False
     rules=output('/sbin/pfctl','-a',anchor,'-sr')
-    if hashlib.sha256(rules.encode()).hexdigest()!=fingerprint: return None
+    return hashlib.sha256(rules.encode()).hexdigest()==fingerprint
+
+def routed(addr):
+    addr=str(ipaddress.ip_address(addr))
+    route=output('/sbin/route','-n','get',*(['-inet6'] if ':' in addr else []),addr)
+    return bool(re.search(r'(?m)^\s*interface: '+re.escape(interface)+r'\s*$',route))
+
+def replacement():
+    state=output('/bin/launchctl','print',job)
+    if not re.search(r'(?m)^\s*path = '+re.escape(job_path)+r'\s*$',state): sys.exit(5)
+    match=re.search(r'(?m)^\s*pid = (\d+)\s*$',state)
+    if not match:
+        # Never replace a live job (-k), bootstrap a removed one or start
+        # while the original owner is gone or its PF rules have changed.
+        if not guarded() or queue.control([],1,0): sys.exit(6)
+        now=time.monotonic()
+        attempts[:]=[t for t in attempts if now-t<60]
+        if attempts and now-attempts[-1]<3: return None
+        if len(attempts)>=3: sys.exit(7)
+        attempts.append(now)
+        output('/bin/launchctl','kickstart',job)
+        return None
+    if int(match[1])==core: return None
+    # A competing default may win. Require every selected address and
+    # our own address to enter the same port-53 interception path.
+    selected=parse_resolvers(output('/usr/sbin/scutil','--dns'))
+    if not selected or not all(routed(ip) for ip in set(selected+[sys.argv[4]])): return None
+    if not guarded(): sys.exit(6)
     return int(match[1])
 
+attempts=[]
 with contextlib.closing(select.kqueue()) as queue:
     events=[select.kevent(pid,filter=select.KQ_FILTER_PROC,
             flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
@@ -437,14 +460,13 @@ with contextlib.closing(select.kqueue()) as queue:
     policy=obj(dict(ServerAddresses=[sys.argv[4]],SupplementalMatchDomains=[''],
                     SearchOrder=1,SupplementalMatchOrders=[1],ServerTimeout=1))
     add=function(sc,'SCDynamicStoreAddTemporaryValue',c.c_ubyte,ptr,ptr,ptr)
+    # Keep the temporary DNS preference during a crash. PF stays armed
+    # across the gap. Closing this process still releases the session.
+    store=create(None,title,None,None)
+    if not store or queue.control([],2,0) or not add(store,key,policy): sys.exit(4)
     while True:
-        store=create(None,title,None,None)
-        if not store or queue.control([],2,0) or not add(store,key,policy): sys.exit(4)
         ended=queue.control([],2,None)
-        function(cf,'CFRelease',None,ptr)(store)
         if any(event.ident==owner for event in ended): break
-        # A stopped core must not keep its DNS override. Watch the app even
-        # while waiting for launchd, and never start or resurrect the tunnel.
         deadline=time.monotonic()+60
         while time.monotonic()<deadline:
             if queue.control([],1,.25): sys.exit(0)
@@ -459,6 +481,7 @@ with contextlib.closing(select.kqueue()) as queue:
             except (OSError,subprocess.SubprocessError):
                 continue
         else: break
+    function(cf,'CFRelease',None,ptr)(store)
 """
 
 def dns_service(folder):

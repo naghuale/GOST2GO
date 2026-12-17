@@ -302,11 +302,14 @@ finally:
     resolved=b'resolved' in output
     print('DNS system AAAA',label,'resolved',resolved,'unexpected',b'unexpected' in output)
     valid=resolved==(expected is not None) and b'unexpected' not in output
+    if label=='continuous':
+        assert b'unexpected' not in output
+        return resolved
     if label=="TUN-down": return valid
     time.sleep(.15)
     rows=[r for r in journal(lab) if r['host']==name and r['kind']=='AAAA']
     print('DNS AAAA transport',label,[r.get('family') for r in rows])
-    valid=lab.ingress([name],'AAAA',label) and valid and all(r.get('family') in ((4,6) if label=='network-change' else (6,)) for r in rows)
+    valid=lab.ingress([name],'AAAA',label) and valid and all(r.get('family') in ((4,6) if label in ('network-change','rival-restored') else (6,)) for r in rows)
     daemon=any(r['process']=='mDNSResponder' for r in rows)
     if expected is None:
         print('DNS system blocked journal',label,'rows',len(rows),'daemon',daemon)
@@ -370,7 +373,7 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as conn:
     time.sleep(.2)
     rows=[r for r in journal(lab) if r['host'] in names and r['kind']=='A']
     print('DNS A transport',label,[r.get('family') for r in rows])
-    transport=lab.ingress(names,'A',label) and all(r.get('family') in ((4,6) if label=='network-change' else (6,)) for r in rows)
+    transport=lab.ingress(names,'A',label) and all(r.get('family') in ((4,6) if label in ('network-change','rival-restored') else (6,)) for r in rows)
     if expected is None:
         return transport and set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
     linked=[any(r['host']==name and r['process'] in ('mDNSResponder','') and r['status']=='NOERROR'
@@ -450,7 +453,7 @@ def test_transitions(lab,cfg,observe,owner,zone):
         assert select.select([app.stdout],[],[],4)[0] and app.stdout.readline()==value+b'\n'
     def check_dns(stage):
         tun.inspect_guard()
-        if stage=='network-change':
+        if stage in ('network-change','rival-restored'):
             current=tun.default_resolvers()
             print('DNS network resolver families',[6 if ':' in ip else 4 for ip in current])
             assert current and set(current)<=set(lab.ips) and tun.dns_key_active(key)
@@ -471,48 +474,63 @@ def test_transitions(lab,cfg,observe,owner,zone):
             check_dns('network-change')
         command(b'sleep')
         os.kill(app.pid,signal.SIGSTOP)
-        try:
-            probes(1)
-            current=tun.default_resolvers()
-            assert current and set(current)<=set(lab.ips) and tun.dns_key_active(key)
-            started=time.monotonic()
-            assert tun.dns_job_pid(target)==core
-            os.kill(core,signal.SIGKILL)
-            lab.wait(lambda:not tun.dns_key_active(key) and tun.default_resolvers()==[lab.ips[0]])
-            print('PASS DNS sing-box crash network DNS restored ms',round(1000*(time.monotonic()-started)))
-            lab.wait(lambda:all(r.get('interface')!=name for r in lab.routes()))
-            tun.inspect_guard()
-            probes(None)
-            print('PASS DNS crash PF IPv4 IPv6 TCP UDP blocked')
-            # This resolver is the controlled IPv4 sink, never runner DNS.
-            assert tun.default_resolvers()==[lab.ips[0]]
-            assert system_probe(lab,zone,'TUN-down',None)
-            assert concurrent_clients(lab,zone,'TUN-down',None)
-            assert not observe(),'system queries escaped during crash'
-        finally:
-            if app.poll() is None: os.kill(app.pid,signal.SIGCONT)
+        stop=threading.Event()
+        cases=[(ip,tcp) for ip in lab.ips for tcp in (False,True)]
+        samples=[[] for _ in cases]
+        system=[]
+        crash=threading.Event()
+        def stream(index):
+            while not stop.is_set():
+                start=time.monotonic()
+                result=query(*cases[index],.14)
+                assert result in (1,None),'unexpected DNS upstream'
+                samples[index].append((start,result))
+                stop.wait(.05)
+        def system_stream():
+            while not stop.is_set():
+                current=tun.default_resolvers()
+                assert current and set(current)<=set(lab.ips)
+                start=time.monotonic()
+                system.append((start,system_probe(lab,zone,'continuous',1)))
+                if len(system)==1: crash.wait(6)
+                else: stop.wait(.08)
+        def recovered():
+            try:
+                return (tun.dns_job_pid(target)!=core and
+                        all(r.get('interface')==name for r in lab.routes()))
+            except RuntimeError:
+                return False
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
+            jobs=[pool.submit(stream,i) for i in range(4)]+[pool.submit(system_stream)]
+            try:
+                lab.wait(lambda:all(any(v for _,v in series) for series in samples+[system]))
+                tun.inspect_guard()
+                assert tun.dns_job_pid(target)==core
+                started=time.monotonic()
+                os.kill(core,signal.SIGKILL)
+                crash.set()
+                lab.wait(recovered)
+                restored=time.monotonic()
+                print('DNS automatic TUN restart ms',round(1000*(restored-started)))
+                tun.inspect_guard()
+                assert tun.dns_key_active(key) and tun.dns_job_pid('system/'+label)==watcher
+                lab.wait(lambda:all(any(t>restored and v for t,v in series) for series in samples+[system]))
+                assert not observe(),'DNS bypass during automatic restart'
+            finally:
+                stop.set()
+                if app.poll() is None: os.kill(app.pid,signal.SIGCONT)
+            for job in jobs: job.result()
+        for index,series in enumerate(samples+[system]):
+            print('DNS continuous',index,'total',len(series),'miss',sum(not v for _,v in series),
+                  'during',sum(started<=t<restored for t,_ in series))
+            assert any(started<=t<restored for t,_ in series)
         command(b'wake')
-        tun.inspect_guard()
-        probes(None)
-        print('PASS DNS simulated wake while TUN down blocked')
-    # Remove the competing supplemental resolver before requiring exact
-    # restoration of the tunnel's IPv6 default. No system probes until ready.
-    started=time.monotonic()
-    result=tun.launch('kickstart',target)
-    assert result.returncode==0,'test TUN restart failed'
-    try:
-        lab.wait(protected)
-    except AssertionError:
-        tun.inspect_guard()
-        print('DNS restart status route',tun.route_to(lab.ips[1]).get('interface')==name,
-              'key',tun.dns_key_active(key),'app alive',app.poll() is None)
-        assert tun.dns_job_pid(target)!=core,'no new TUN process'
-        assert tun.dns_job_pid('system/'+label)==watcher,'watcher lost'
-        raise
-    assert tun.dns_job_pid(target)!=core and tun.dns_job_pid('system/'+label)==watcher
-    print('PASS DNS automatic reattach ms',round(1000*(time.monotonic()-started)))
+        with ingress(lab,name,dual=True):
+            check_dns('rival-restored')
+        assert not observe()
+        print('PASS DNS automatic restart under competing DNS fallback=0')
+    lab.wait(protected)
     with ingress(lab,name):
-        time.sleep(1)
         check_dns('TUN-restarted')
         command(b'sleep')
         os.kill(app.pid,signal.SIGSTOP)
