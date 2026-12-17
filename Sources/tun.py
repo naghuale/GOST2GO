@@ -402,11 +402,15 @@ def output(*args):
 
 # Loopback is retained by the lease holder, not the restarting core. Only
 # standard DNS questions may enter the bounded queue. No disk or ISP fallback.
-import queue as fifo,socket,threading
+import queue as fifo,socket,threading,stat
 local='127.0.0.1'
 buffered=sys.argv[11]=='1'
 ready=threading.Event()
-pending=fifo.Queue(64)
+pending=fifo.Queue(512)
+# A separate TCP budget prevents idle sockets from consuming all file
+# descriptors. Waiting UDP packets contain at most 4096 bytes each.
+tcp_slots=threading.BoundedSemaphore(128)
+
 generation=0
 
 def read_exact(sock,count,until):
@@ -423,6 +427,25 @@ def packet(sock,until):
     if not 12<=length<=65535: raise EOFError
     return read_exact(sock,length,until)
 
+def tag_relay(port):
+    if sys.argv[12]!='1': return
+    try:
+        # Only send an ephemeral port to the requesting account's private
+        # journal socket. No hostnames, raw queries or DNS transaction IDs.
+        uid=int(sys.argv[10])
+        path='/private/tmp/gost2go-dns-'+str(uid)
+        st=os.lstat(path)
+        if st.st_uid!=uid or st.st_mode&0o077 or not stat.S_ISDIR(st.st_mode): return
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as channel:
+            channel.settimeout(.01)
+            channel.connect(path+'/events')
+            user,group=c.c_uint(),c.c_uint()
+            if c.CDLL(None).getpeereid(channel.fileno(),c.byref(user),c.byref(group)) or user.value!=uid: return
+            if channel.recv(1)==b'B':
+                channel.sendall(port.to_bytes(2,'big'))
+                channel.recv(1) # Journal consumes the tag before forwarding.
+    except OSError: pass
+
 def relay(data,tcp,until):
     addr=sys.argv[4]
     family,level,option=(socket.AF_INET6, socket.IPPROTO_IPV6,125) if ':' in addr else (socket.AF_INET,socket.IPPROTO_IP,25)
@@ -436,6 +459,7 @@ def relay(data,tcp,until):
                 if not ready.is_set() or epoch!=generation: continue
                 out.settimeout(max(0,until-time.monotonic()))
                 out.connect((addr,53))
+                tag_relay(out.getsockname()[1])
                 out.sendall(len(data).to_bytes(2,'big')+data if tcp else data)
                 answer=packet(out,until) if tcp else out.recv(65535)
                 if (epoch==generation and ready.is_set() and len(answer)>=12
@@ -458,7 +482,9 @@ def serve():
                 else: udp.sendto(result,peer)
         except (OSError,EOFError): pass
         finally:
-            if conn: conn.close()
+            if conn:
+                conn.close()
+                tcp_slots.release()
             pending.task_done()
 
 def receive(listener,tcp):
@@ -473,19 +499,34 @@ def receive(listener,tcp):
             if peer[0]!=local:
                 if conn: conn.close()
                 continue
+            if tcp and not tcp_slots.acquire(False):
+                conn.close()
+                continue
+            if not tcp and len(data)>4096: continue
             pending.put_nowait((conn,listener,peer,data,time.monotonic()+1.8))
         except fifo.Full:
-            if conn: conn.close()
+            if conn:
+                conn.close()
+                tcp_slots.release()
+            elif len(data)>=12 and not data[2]&0xf8:
+                # A bounded, non-amplifying SERVFAIL. Never forward overflow.
+                try: listener.sendto(data[:2]+bytes([128|(data[2]&1),2])+bytes(8),peer)
+                except OSError: pass
         except OSError:
             time.sleep(.05)
 
 def start_buffer():
     udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
     tcp=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    for size in (1048576,524288,262144,131072):
+        try:
+            udp.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,size)
+            break
+        except OSError: pass
     udp.bind((local,53))
     tcp.bind((local,53))
-    tcp.listen(32)
-    for _ in range(12):
+    tcp.listen(128)
+    for _ in range(24):
         threading.Thread(target=serve,daemon=True).start()
     for listener in (udp,tcp):
         threading.Thread(target=receive,args=(listener,listener is tcp),daemon=True).start()
@@ -629,7 +670,7 @@ def dns_launch_policy():
     # The watcher separately enforces a three-second gap and three starts/min.
     return dict(ThrottleInterval=1)
 
-def begin_dns(folder,owner,tun_job,name,ip,buffered=False):
+def begin_dns(folder,owner,tun_job,name,ip,buffered=False,monitor=False):
     inspect_guard()
     if not isinstance(owner,int) or owner<=1 or route_to(ip).get('interface')!=name:
         raise RuntimeError('DNS requires an active app and TUN route')
@@ -641,7 +682,7 @@ def begin_dns(folder,owner,tun_job,name,ip,buffered=False):
     path_match=re.search(r'(?m)^\s*path = (.+)$',launch('print',tun_job).stdout)
     if not path_match: raise RuntimeError('Cannot identify TUN service')
     args=['/usr/bin/python3','-ISBu','-c',DNS_LEASE,str(owner),str(dns_job_pid(tun_job)),key,ip,
-          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint'],str(uid),str(int(buffered))]
+          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint'],str(uid),str(int(buffered)),str(int(monitor))]
     with path.open('xb') as f:
         os.fchmod(f.fileno(),0o600)
         plistlib.dump(dict(Label=label,ProgramArguments=args,RunAtLoad=True,
@@ -907,7 +948,7 @@ def main():
                 if dns_ip:
                     # Never hide process identity from per-app access controls.
                     buffered=not any(not k.startswith('$') for k in json.loads(other))
-                    begin_dns(folder,globals().get('DNS_APP_PID'),JOB,name,dns_ip,buffered)
+                    begin_dns(folder,globals().get('DNS_APP_PID'),JOB,name,dns_ip,buffered,config['log'].get('level')=='debug')
                 if len(targets)==2:
                     marker=BASE/'pair.tmp'
                     with marker.open('x') as out:

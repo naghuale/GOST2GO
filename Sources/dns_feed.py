@@ -1,5 +1,5 @@
 """Unprivileged reader for the private sing-box pipe. Keep only DNS summaries in RAM."""
-import collections,ipaddress,json,os,re,socket,stat,sys,threading,time
+import ctypes,collections,ipaddress,json,os,re,socket,stat,sys,threading,time
 from pathlib import Path
 
 def endpoint():
@@ -22,6 +22,8 @@ class Journal:
         self.lock=threading.Lock()
         self.apps=collections.OrderedDict()
         self.families=collections.OrderedDict()
+        self.sources=collections.OrderedDict()
+        self.relays=collections.OrderedDict()
         self.reset()
 
     def reset(self):
@@ -35,6 +37,12 @@ class Journal:
             return json.dumps(dict(total=self.total,failed=self.failed,retries=self.retries,
                                    rows=list(self.rows)),ensure_ascii=False).encode()
 
+    def relay_port(self,port):
+        with self.lock:
+            self.relays[port]=time.monotonic()
+            self.relays.move_to_end(port)
+            if len(self.relays)>1024: self.relays.popitem(last=False)
+
     def correlate(self,key,domain):
         # A later TLS client is evidence of use, not proof it made the lookup.
         app,process=self.apps.get(key,('',''))
@@ -46,7 +54,7 @@ class Journal:
                 if row['host']!=domain or row['status']!='NOERROR': continue
                 # UDP owners of either family can be missing after a TUN restart. Keep the DNS
                 # owner empty. The later TLS client is only a display hint.
-                if row['process'] not in ('mDNSResponder','mDNSResponderHelper'):
+                if row['process'] not in ('mDNSResponder','mDNSResponderHelper','dnsproxy'):
                     if row['process'] or row['family'] not in (4,6): continue
                 if row.get('candidate',app)!=app:
                     row['candidate']=''
@@ -65,6 +73,9 @@ class Journal:
             source=re.search(r'inbound (?:DNS )?(?:packet )?(?:connection )?from (\S+):\d+$',msg)
             dest=re.search(r'connection to (\S+):53$',msg)
             if source:
+                self.sources[key]=int(msg.rsplit(':',1)[1])
+                self.sources.move_to_end(key)
+                if len(self.sources)>2048: self.sources.popitem(last=False)
                 self.apps.pop(key,None)
                 self.families.pop(key,None)
             if dest or (source and 'DNS ' in msg):
@@ -97,6 +108,12 @@ class Journal:
                 self.total+=1
                 row=dict(id=self.total,family=self.families.get(key),host=host,kind=start[2],app=self.apps.get(key,('',''))[0],process=self.apps.get(key,('',''))[1],stamp=time.time(),
                          status='…',ms=0,backup=False)
+                # Match a short-lived source port only for the relay process
+                # or a missing UDP owner. This is display evidence only.
+                stamp=self.relays.pop(self.sources.pop(key,None),None)
+                if stamp is not None and time.monotonic()-stamp<2 and (
+                        not row['process'] or row['process'].lower().startswith('python')):
+                    row.update(process='dnsproxy',app='dnsproxy',buffered=True)
                 if len(self.rows)==200:
                     old=self.rows[-1]
                     self.pending.pop(old['id'],None)
@@ -115,6 +132,12 @@ class Journal:
                 del self.pending[number]
                 return
 
+def peer_uid(conn):
+    uid,gid=ctypes.c_uint(),ctypes.c_uint()
+    if ctypes.CDLL(None).getpeereid(conn.fileno(),ctypes.byref(uid),ctypes.byref(gid)):
+        return None
+    return uid.value
+
 def serve(journal):
     path=endpoint()
     path.parent.mkdir(mode=0o700,exist_ok=True)
@@ -123,12 +146,19 @@ def serve(journal):
     if path.is_socket(): path.unlink()
     with socket.socket(socket.AF_UNIX) as s:
         s.bind(str(path))
-        s.listen(2)
+        s.listen(64)
         while True:
             conn,_=s.accept()
             with conn:
                 try:
                     conn.settimeout(.4)
+                    uid=peer_uid(conn)
+                    if uid==0:
+                        conn.sendall(b'B')
+                        port=conn.recv(2,socket.MSG_WAITALL)
+                        if len(port)==2: journal.relay_port(int.from_bytes(port,'big'))
+                        continue
+                    if uid!=os.getuid(): continue
                     command=conn.recv(1)
                     if command in (b'C',b'R'): conn.sendall(journal.data(command==b'C'))
                 except OSError: pass

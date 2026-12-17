@@ -377,10 +377,13 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as conn:
     transport=lab.ingress(names,'A',label) and all(r.get('family') in ((4,) if label=='forced' else (4,6) if label in ('network-change','rival-restored') else (6,)) for r in rows)
     if expected is None:
         return transport and set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
-    linked=[any(r['host']==name and r['process'] in ('mDNSResponder','') and r['status']=='NOERROR'
+    linked=[any(r['host']==name and (r.get('buffered') and r['process']=='dnsproxy'
+                if label=='buffered' else r['process'] in ('mDNSResponder','')) and r['status']=='NOERROR'
                 and r['backup']==(expected==2) and
                 (r.get('candidate')=='' if shared else r.get('candidate','').lower().startswith(app))
                 for r in rows) for name,app in zip(names,('python','dnsclient15'))]
+    if label=='buffered':
+        print('DNS buffer tagged',sum(bool(r.get('buffered')) for r in rows),'candidates',sum(bool(r.get('candidate')) for r in rows))
     print('DNS IPv6 sources known',sum(bool(r['process']) for r in rows),'daemon',sum(r['process']=='mDNSResponder' for r in rows))
     print('DNS IPv6 journal',label,'shared',shared,'rows',len(rows),'matched',linked)
     return transport and all(linked) and (not shared or not any(r.get('candidate') for r in rows))
@@ -414,7 +417,7 @@ def owned_default(lab,cfg,old,buffered=False):
         folder=Path(tmp)
         try:
             assert select.select([app.stdout],[],[],5)[0] and int(app.stdout.readline())==app.pid
-            lab.tun.begin_dns(folder,app.pid,target,name,lab.ips[1],buffered)
+            lab.tun.begin_dns(folder,app.pid,target,name,lab.ips[1],buffered,monitor=buffered)
             print('PASS DNS production session started')
             yield app,folder,target
         finally:
@@ -604,6 +607,45 @@ def test_transitions(lab,cfg,observe,owner,zone):
         tun.inspect_guard()
         print('PASS DNS fourth crash budget exhausted, PF active, TCP UDP A AAAA blocked fallback=0')
 
+def burst(count):
+    # One loopback socket, distinct names and IDs, no client retransmits.
+    requests=[struct.pack('!6H',i,256,1,0,0,0)+b'\x10'+os.urandom(8).hex().encode()+
+              b'\x04test\0\0\1\0\1' for i in range(count)]
+    seen=set()
+    times=[]
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as client:
+        for size in (1048576,524288,262144,131072):
+            try:
+                client.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,size)
+                break
+            except OSError: pass
+        client.connect(('127.0.0.1',53))
+        start=time.monotonic()
+        for i,data in enumerate(requests):
+            client.send(data)
+            if i%16==15: time.sleep(.0008)
+        sent=time.monotonic()-start
+        while len(seen)<count:
+            left=start+2.2-time.monotonic()
+            if left<=0: break
+            client.settimeout(left)
+            try: answer=client.recv(65535)
+            except socket.timeout: break
+            index=int.from_bytes(answer[:2],'big')
+            assert index<count and index not in seen and len(answer)>=12 and answer[2]&128
+            seen.add(index)
+            if answer[3]&15==2:
+                assert len(answer)==12 and answer[4:]==bytes(8)
+                continue
+            assert not answer[3]&15 and answer[12:len(requests[index])]==requests[index][12:]
+            assert answer[-4:]==socket.inet_aton('192.0.2.11')
+            times.append(round(1000*(time.monotonic()-start)))
+    print('DNS load',count,'sent ms',round(sent*1000),'answers',len(times),'SERVFAIL',len(seen)-len(times),
+          'missing',count-len(seen),'last ms',max(times,default=0))
+    assert len(times)>=475
+    if count==500: assert len(times)==len(seen)
+    else: assert len(seen)>len(times)
+
 def test_buffer(lab,native,observe,old):
     # Exercise the production loopback service separately. Direct 140 ms
     # probes above are not retried, reclassified or pooled with these results.
@@ -640,6 +682,13 @@ def test_buffer(lab,native,observe,old):
                 # requests to completion, without any retry by the client.
                 time.sleep(.025)
                 assert assigned()
+                if cycle:
+                    burst(500 if cycle==1 else 1024)
+                    assert assigned() and not observe()
+                    assert tun.dns_job_pid(target)!=core and tun.dns_job_pid('system/'+label)==watcher
+                    tun.inspect_guard()
+                    assert all(send(tcp)[0]==1 for tcp in (False,True))
+                    continue
                 system=pool.submit(system_probe,lab,zone,'continuous',1)
                 jobs=[]
                 for _ in range(5):
@@ -653,10 +702,12 @@ def test_buffer(lab,native,observe,old):
             assert tun.dns_job_pid(target)!=core and tun.dns_job_pid('system/'+label)==watcher
             assert assigned() and not observe(),'buffered DNS bypass'
             tun.inspect_guard()
-            if not cycle: total=0
-            total+=sum(r[0]==1 for r in rows)
-        print('DNS buffered answered',total,'of 30')
-        assert total>=29
+            total=sum(r[0]==1 for r in rows)
+        print('DNS buffered answered',total,'of 10')
+        assert total==10
+        with ingress(lab,native['inbounds'][0]['interface_name']):
+            assert concurrent_clients(lab,zone,'buffered',1)
+            assert concurrent_clients(lab,zone,'buffered',1,True)
     assert not observe()
     print('PASS DNS buffered lease cleanup fallback=0')
 
