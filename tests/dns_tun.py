@@ -633,6 +633,16 @@ def test_default(lab,cfg,observe):
                 print('PASS DNS default outage no replies fallback=0')
             finally:
                 for server in lab.resolvers: server.down.clear()
+            # A stale HTTP/2 stream can fail over immediately after both
+            # fixtures come back. Require primary responses before the next
+            # scenario, while keeping the fallback sensor armed.
+            for attempt in range(3):
+                ready=[query(ip,False,2) for ip in lab.ips]
+                print('DNS post-outage readiness',attempt+1,ready)
+                assert not observe(),'bypass while waiting for primary'
+                if ready==[1,1]: break
+                time.sleep(.25)
+            else: raise AssertionError('primary resolver did not recover')
             test_transitions(lab,native,observe,owner,zone)
         with tunnel(lab,native),owned_default(lab,native,old) as owner:
             app,folder,target=owner
