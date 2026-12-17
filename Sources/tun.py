@@ -108,6 +108,45 @@ DNS_PROVIDERS={'cloudflare':('1.1.1.1','cloudflare-dns.com'),
                'quad9':('9.9.9.9','dns.quad9.net'),
                'google':('8.8.8.8','dns.google')}
 
+def default_resolvers():
+    data=subprocess.check_output(['/usr/sbin/scutil','--dns'],text=True,timeout=3)
+    return parse_resolvers(data)
+
+def parse_resolvers(data):
+    section=data.split('DNS configuration (for ')[0]
+    for block in re.split(r'(?m)^resolver #\d+\s*$',section)[1:]:
+        if re.search(r'(?m)^\s*domain\s*:',block): continue
+        addresses=re.findall(r'(?m)^\s*nameserver\[\d+\]\s*:\s*(\S+)',block)
+        if addresses: return list(dict.fromkeys(addresses))
+    return []
+
+def local_records(raw):
+    if not isinstance(raw,str) or len(raw)>4096: raise ValueError('Invalid local DNS table')
+    records={}
+    for entry in raw.splitlines():
+        if not entry.strip(): continue
+        name,sep,value=entry.partition('=')
+        name=name.strip().lower().removesuffix('.')
+        if (not sep or len(name)>253 or not name.endswith(('.lan','.internal','.home.arpa','.local'))
+            or not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part)
+                       for part in name.split('.'))):
+            raise ValueError('Expected a local host name')
+        ip=ipaddress.ip_address(value.strip())
+        if '%' in value or not any(ip in ipaddress.ip_network(net) for net in
+                                  ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7')):
+            raise ValueError('Expected a private IPv4 or ULA address')
+        row=records.setdefault(name,[])
+        if len(records)>32 or str(ip) in row or len(row)>=8: raise ValueError('Invalid local DNS records')
+        row.append(str(ip))
+    return records
+
+def install_local_dns(config,records):
+    if not records: return
+    dns=config['dns']
+    dns['servers'].append(dict(type='hosts',tag='private-hosts',predefined=records))
+    # Terminal local route precedes both encrypted upstreams, including fallback.
+    dns.setdefault('rules',[]).insert(0,dict(domain=list(records),action='route',server='private-hosts'))
+
 def encrypted_dns(selection):
     provider,transport=selection.split('/')
     ip,host=DNS_PROVIDERS[provider]
@@ -163,7 +202,9 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
         backup=apps.pop('$backup',None)
         monitor=apps.pop('$monitor','0')
         if monitor not in ('0','1'): raise ValueError('Invalid monitor flag')
+        local=local_records(apps.pop('$local',''))
         protect_dns(config,selection,apps,backup,monitor=='1')
+        install_local_dns(config,local)
     if not isinstance(apps,dict) or len(apps)>32:
         raise ValueError('Invalid application rules')
     if apps: config['route']['find_process']=True

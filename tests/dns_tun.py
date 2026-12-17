@@ -46,6 +46,14 @@ class Resolver(socketserver.BaseRequestHandler):
 
     def answer(self,data):
         srv=self.server
+        question=data[12:data.index(b'\0',12)].lower()
+        if question.endswith(b'\x04home\x04arpa'):
+            srv.local_hits+=1
+            raise EOFError()
+        # A temporary system default can also receive unrelated runner traffic.
+        # Do not log, resolve, or synthesize successful replies for it.
+        if not question.endswith(b'\x04test'):
+            return data[:2]+b'\x81\x83\0\1'+bytes(6)+data[12:data.index(b'\0',12)+5]
         if srv.down.is_set():
             srv.refused+=1
             raise EOFError()
@@ -82,7 +90,7 @@ def endpoints(lab,with_backup=False):
         srv=socketserver.ThreadingTCPServer(('127.0.0.1',0),Resolver)
         srv.daemon_threads=True
         srv.index=index
-        srv.invalid=srv.answers=srv.refused=0
+        srv.invalid=srv.answers=srv.refused=srv.local_hits=0
         srv.down=threading.Event()
         srv.https=lab.fault=='doh'
         srv.ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -372,6 +380,54 @@ with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as conn:
     print('DNS IPv6 journal',label,'shared',shared,'rows',len(rows),'matched',linked)
     return transport and all(linked) and (not shared or not any(r.get('candidate') for r in rows))
 
+def local_probe(lab,host):
+    # Send a fresh query to the intercepted address. No changes to the LAN.
+    name=b''.join(bytes([len(part)])+part.encode() for part in host.split('.'))+b'\0'
+    for kind,addr in [(1,'192.168.1.20'),(28,'fd00::20')]:
+        qid=os.urandom(2)
+        req=qid+struct.pack('!5H',256,1,0,0,0)+name+struct.pack('!HH',kind,1)
+        with socket.socket(socket.AF_INET6,socket.SOCK_DGRAM) as s:
+            s.settimeout(3)
+            s.connect((lab.ips[1],53))
+            s.send(req)
+            data=s.recv(4096)
+        answer=socket.inet_pton(socket.AF_INET if kind==1 else socket.AF_INET6,addr)
+        assert data[:2]==qid and data[3]&15==0 and data[6:8]==b'\0\1' and frame(answer) in data[len(req):]
+    assert not any(srv.local_hits for srv in lab.resolvers)
+    print('PASS DNS local A AAAA upstream=0')
+
+def test_default(lab,cfg,observe):
+    # No supplemental zone for these names. Require macOS to select only the
+    # lab address before asking the system APIs. Never probe the old resolver.
+    import copy
+    native=copy.deepcopy(cfg)
+    native['inbounds'][0].update(dns_mode='native',dns_address=[lab.ips[1]])
+    old=lab.tun.default_resolvers()
+    assert old and lab.ips[1] not in old
+    zone='g2g'+os.urandom(6).hex()+'.test'
+    try:
+        with tunnel(lab,native):
+            lab.tun.inspect_guard()
+            lab.wait(lambda:lab.tun.default_resolvers()==[lab.ips[1]])
+            print('PASS DNS default selected IPv6')
+            assert system_probe(lab,zone,'default',0)
+            assert concurrent_clients(lab,zone,'default',0)
+            local_probe(lab,'printer.home.arpa')
+            assert not observe(),'default DNS bypass'
+            for server in lab.resolvers: server.down.set()
+            try:
+                assert lab.tun.default_resolvers()==[lab.ips[1]]
+                assert system_probe(lab,zone,'default-down',None)
+                assert concurrent_clients(lab,zone,'default-down',None)
+                local_probe(lab,'nas.home.arpa')
+                assert not observe(),'default outage bypass'
+                print('PASS DNS default outage no replies fallback=0')
+            finally:
+                for server in lab.resolvers: server.down.clear()
+    finally:
+        lab.wait(lambda:lab.tun.default_resolvers()==old)
+        print('PASS DNS default restored')
+
 def check(lab):
     attribution=[]
     system=[]
@@ -380,9 +436,12 @@ def check(lab):
     sink,fallback=privacy_ice.sensor()
     cfg=tun.full_config('1.1.1.1,9.9.9.9')
     kind='https' if lab.fault=='doh' else 'tls'
-    tun.application_rules(cfg,json.dumps({'$dns':'google/'+kind,'$backup':'quad9','$monitor':'1'}),'',True)
+    local='\n'.join(host+'='+ip for host in ('printer.home.arpa','nas.home.arpa','cold.home.arpa')
+                    for ip in ('192.168.1.20','fd00::20'))
+    tun.application_rules(cfg,json.dumps({'$dns':'google/'+kind,'$backup':'quad9','$monitor':'1','$local':local}),'',True)
     cfg['route']['rules'].append(dict(network='tcp',port=443,action='reject'))
-    primary,backup=cfg['dns']['servers']
+    primary,backup,hosts=cfg['dns']['servers']
+    assert hosts['type']=='hosts'
     assert [primary['server'],backup['server']]==['8.8.8.8','9.9.9.9']
     for server in (primary,backup):
         assert server['detour']=='xray' and server['tls']['enabled']
@@ -484,6 +543,7 @@ def check(lab):
                     spare.down.set()
                     counters=[s.refused for s in (main,spare)]
                     phase('both-down')
+                    local_probe(lab,'cold.home.arpa')
                     assert all(s.refused>n for s,n in zip((main,spare),counters))
                     spare.down.clear()
                     phase('backup-restored',2)
@@ -517,3 +577,4 @@ def check(lab):
         assert len(pairs)==9 and all(pairs),'concurrent IPv6 DNS attribution'
         print('PASS DNS IPv6 concurrent and shared names')
         print('PASS DNS system AAAA, guard and concurrent A over IPv6')
+        test_default(lab,cfg,observe)
