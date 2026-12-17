@@ -4,12 +4,14 @@ import os, select, socket, struct, subprocess, threading, time
 cookie=b'\x21\x12\xa4\x42'
 v6_fixture=False
 v6_replies=0
+v6_exits=[]
 def response(request, index):
     if len(request)<20 or request[:2]!=b'\0\1' or request[4:8]!=cookie: return None
     if v6_fixture:
         global v6_replies
         v6_replies+=1
-        addr=socket.inet_pton(socket.AF_INET6,'2001:db8:2::'+str(11+index))
+        v6_exits.append(index)
+        addr=socket.inet_pton(socket.AF_INET6,'2001:db8:ffff::'+str(11+index))
         return (b'\x01\x01\0\x18'+request[4:20]+b'\0\x20\0\x14\0\2'+
                 struct.pack('!H',54321^0x2112)+bytes(a^b for a,b in zip(addr,request[4:20])))
     addr=socket.inet_aton('198.51.100.'+str(11+index))
@@ -80,6 +82,9 @@ def check(lab):
                 v6_fixture=False
             print('WebKit srflx',family,code,'IPv6 responses',v6_replies-before)
             assert not observe(), 'WebKit on fallback'
+            if family=='v6':
+                assert set(v6_exits[before:])=={index},'WebKit IPv6 missed selected exit'
+                print('PASS WebKit IPv6 STUN reached exit',index,'fallback=0')
             if family=='v6' and code==3:
                 complete=False
             else:
@@ -131,5 +136,11 @@ def check(lab):
         lab.wait(lambda:at(fallback))
         phase('TUN offline')
         assert tun.read_paths()=='unknown'
+        # WebKit must not reach the sensor once the protected interface is gone.
+        for family in ('v4','v6'):
+            tun.inspect_guard()
+            code=subprocess.run(['/usr/bin/sudo','-n','-u',lab.username,'-H',str(lab.base/'webkit'),family],timeout=18).returncode
+            assert code==3 and not observe(),'WebKit fallback after TUN crash'
+            print('PASS WebKit offline',family,'no mapped address, fallback=0')
         print('WebKit confirmed A and B:',a and b)
         assert a and b,'WebKit did not return IPv6 candidates'

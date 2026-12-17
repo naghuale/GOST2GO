@@ -119,17 +119,39 @@ struct PrivacyCandidates {
             (async () => {
               const ips = []
               let pc, done = false
-              function end() {
+              function candidate(type,address) {
+                if ((type !== 'srflx' && type !== 'host') || typeof address !== 'string') return
+                const ip = address.replace(/^\\[|\\]$/g,'')
+                if (!ips.some(pair => pair[0] === type && pair[1] === ip)) ips.push([type,ip])
+              }
+              function parsed(line) {
+                if (!/^(a=)?candidate:/.test(line)) return
+                const fields=line.trim().split(/\\s+/)
+                if (fields[6] === 'typ') candidate(fields[7],fields[4])
+              }
+              async function end() {
                 if (done) return
                 done = true
-                if (pc) pc.close()
-                window.webkit.messageHandlers.ice.postMessage([...ips])
+                if (pc) {
+                  // Only export candidate addresses. SDP and ICE credentials stay in WebKit.
+                  try {
+                    const local=pc.localDescription
+                    if (local) local.sdp.split('\\n').forEach(parsed)
+                    const stats=await Promise.race([pc.getStats(),new Promise(resolve=>setTimeout(()=>resolve([]),400))])
+                    stats.forEach(row=>{
+                      if (row.type === 'local-candidate') candidate(row.candidateType,row.address || row.ip)
+                    })
+                  } catch (_) {}
+                  pc.close()
+                }
+                window.webkit.messageHandlers.ice.postMessage(ips)
               }
               try {
                 pc = new RTCPeerConnection({iceServers:[{urls:[\(urls)]}]})
                 pc.onicecandidate = ({candidate:c}) => {
-                  if (!c) return end()
-                  if (c.address && (c.type === 'srflx' || c.type === 'host')) ips.push([c.type,c.address])
+                  if (!c) return setTimeout(end,150)
+                  candidate(c.type,c.address)
+                  parsed(c.candidate)
                 }
                 pc.createDataChannel('privacy')
                 setTimeout(end, 6500)
