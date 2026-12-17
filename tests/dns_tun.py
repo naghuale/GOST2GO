@@ -24,6 +24,8 @@ def reply(query,index):
     value=socket.inet_pton(socket.AF_INET,'192.0.2.'+str(10+index)) if kind==b'\0\1' else socket.inet_pton(socket.AF_INET6,'2001:db8::'+str(10+index))
     if kind==b'\0\1' and query[12:end].lower()[18:21]==b'g2g':
         value=socket.inet_aton('192.0.2.42')
+    if kind==b'\0\x1c' and query[12:end].lower()[18:21]==b'g2g':
+        value=socket.inet_pton(socket.AF_INET6,'2001:db8:1::42')
     return query[:2]+b'\x81\x80\0\1\0\1\0\0\0\0'+query[12:end]+b'\xc0\x0c'+kind+b'\0\1\0\0\0\0'+frame(value)
 
 class Resolver(socketserver.BaseRequestHandler):
@@ -191,14 +193,14 @@ def system_zone(lab):
     root.mkdir(exist_ok=True)
     zone='g2g'+os.urandom(6).hex()+'.test'
     path=root/zone
-    body='nameserver '+lab.ips[0]+'\ntimeout 1\n'
+    body='nameserver '+lab.ips[1]+'\ntimeout 1\n'
     def active():
         data=subprocess.check_output(['/usr/sbin/scutil','--dns'],timeout=3).decode()
-        return any(zone in block and lab.ips[0] in block for block in data.split('resolver #'))
+        return any(zone in block and lab.ips[1] in block for block in data.split('resolver #'))
     with path.open('x') as out: out.write(body)
     try:
         lab.wait(active)
-        print('DNS system zone active')
+        print('DNS system zone active IPv6 only')
         yield zone
     finally:
         assert path.read_text()==body
@@ -249,9 +251,73 @@ with socket.create_connection((target,443),timeout=1) as conn:
     print('DNS system journal',label,'rows',len(rows),'daemon',daemon,'linked',linked)
     return linked
 
+def concurrent_clients(lab,zone,label,expected,shared=False):
+    account=pwd.getpwuid(lab.exe.stat().st_uid)
+    assert account.pw_uid>=501
+    names=[os.urandom(8).hex()+'.'+zone for _ in range(2)]
+    if shared: names[1]=names[0]
+    code="""
+import sys,socket,ssl
+name,target=sys.argv[1:]
+print('ready',flush=True)
+assert input()=='go'
+try:
+    result=socket.getaddrinfo(name+'.',443,socket.AF_INET6,socket.SOCK_STREAM)
+except socket.gaierror:
+    print('blocked',flush=True)
+    sys.exit(0)
+if {r[4][0] for r in result}!={target}: sys.exit(3)
+print('resolved',flush=True)
+with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as conn:
+    conn.settimeout(1)
+    conn.connect((target,443))
+    try: ssl.create_default_context().wrap_socket(conn,server_hostname=name)
+    except OSError: pass
+"""
+    clients=[]
+    try:
+        for cmd,name in zip((['/usr/bin/python3','-ISB','-c',code],[lab.base/'DNSClient15']),names):
+            clients.append(subprocess.Popen([*cmd,name,lab.ips[1]],user=account.pw_uid,
+                group=account.pw_gid,extra_groups=[],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL))
+        for p in clients:
+            assert select.select([p.stdout],[],[],5)[0] and p.stdout.readline()==b'ready\n'
+        for p in clients:
+            p.stdin.write(b'go\n')
+            p.stdin.flush()
+        deadline=time.monotonic()+3
+        answers=[]
+        for p in clients:
+            try: p.wait(timeout=max(0,deadline-time.monotonic()))
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            assert p.returncode==0 or (expected is None and p.returncode==-signal.SIGKILL),p.returncode
+            answers.append(b'resolved' in p.stdout.read())
+    finally:
+        for p in clients:
+            if p.poll() is None: p.kill()
+            p.wait()
+            p.stdin.close()
+            p.stdout.close()
+    print('DNS IPv6 pair',label,'shared',shared,'answers',answers)
+    assert answers==[expected is not None]*2
+    if label=='TUN-down': return True
+    time.sleep(.2)
+    rows=[r for r in journal(lab) if r['host'] in names and r['kind']=='AAAA']
+    if expected is None:
+        return set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
+    linked=[any(r['host']==name and r['process']=='mDNSResponder' and r['status']=='NOERROR'
+                and r['backup']==(expected==2) and
+                (r.get('candidate')=='' if shared else r.get('candidate','').lower().startswith(app))
+                for r in rows) for name,app in zip(names,('python','dnsclient15'))]
+    print('DNS IPv6 journal',label,'shared',shared,'rows',len(rows),'matched',linked)
+    return all(linked) and (not shared or not any(r.get('candidate') for r in rows))
+
 def check(lab):
     attribution=[]
     system=[]
+    pairs=[]
     tun=lab.tun
     sink,fallback=privacy_ice.sensor()
     cfg=tun.full_config('1.1.1.1,9.9.9.9')
@@ -315,7 +381,11 @@ def check(lab):
             if not all(verified): attribution.append(False)
         if label in ('A','Smart-B','backup','both-down','primary-restored','Xray-down','TUN-down','TUN-restored'):
             system.append(system_probe(lab,zone,label,expected))
+            pairs.append(concurrent_clients(lab,zone,label,expected))
+            if label=='Smart-B':
+                pairs.append(concurrent_clients(lab,zone,label,expected,True))
             assert not observe(),'system DNS bypass'
+            print('DNS IPv6 sensor',label,'fallback 0')
     with sink,system_zone(lab) as zone:
         lab.wait(lambda:at(fallback))
         batch(.25)
@@ -382,4 +452,6 @@ def check(lab):
         assert len(attribution)==3 and all(attribution),'DNS journal process or resolver mismatch'
         print('PASS DNS attribution TCP UDP')
         assert len(system)==8 and all(system),'system DNS process correlation'
+        assert len(pairs)==9 and all(pairs),'concurrent IPv6 DNS attribution'
+        print('PASS DNS IPv6 concurrent and shared names')
         print('PASS DNS system failover, guard and TLS correlation')
