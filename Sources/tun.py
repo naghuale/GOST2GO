@@ -392,8 +392,10 @@ if os.geteuid()!=0: sys.exit(1)
 owner,core=map(int,sys.argv[1:3])
 job,job_path,interface,anchor,fingerprint=sys.argv[5:10]
 def output(*args):
-    return subprocess.check_output(args,stderr=subprocess.DEVNULL,text=True,timeout=2,
+    result=subprocess.run(args,check=True,capture_output=True,text=True,timeout=2,
                                    env={'PATH':'/usr/bin:/bin:/sbin:/usr/sbin','LC_ALL':'C'})
+    # Match pf() exactly, including any pfctl diagnostics in the saved hash.
+    return result.stdout+result.stderr if args[0]=="/sbin/pfctl" else result.stdout
 
 def replacement():
     # Only follow the original launchd service, never a PID found by name.

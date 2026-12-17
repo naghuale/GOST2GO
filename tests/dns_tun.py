@@ -490,7 +490,15 @@ def test_transitions(lab,cfg,observe,owner,zone):
         started=time.monotonic()
         result=tun.launch('kickstart',target)
         assert result.returncode==0,'test TUN restart failed'
-        lab.wait(protected)
+        try:
+            lab.wait(protected)
+        except AssertionError:
+            tun.inspect_guard()
+            print('DNS restart status route',tun.route_to(lab.ips[1]).get('interface')==name,
+                  'key',tun.dns_key_active(key),'app alive',app.poll() is None)
+            assert tun.dns_job_pid(target)!=core,'no new TUN process'
+            assert tun.dns_job_pid('system/'+label)==watcher,'watcher lost'
+            raise
         assert tun.dns_job_pid(target)!=core and tun.dns_job_pid('system/'+label)==watcher
         print('PASS DNS automatic reattach ms',round(1000*(time.monotonic()-started)))
         with ingress(lab,name):
