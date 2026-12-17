@@ -581,6 +581,28 @@ def test_transitions(lab,cfg,observe,owner,zone):
         check_dns('wake-restored')
     assert protected() and not observe()
     print('PASS DNS underlying network reverted')
+    # Keep a controlled resolver underneath the temporary lease during
+    # exhaustion. Never direct a system query at the runner's default.
+    with network_change(lab):
+        time.sleep(.5)
+        assert tun.dns_job_pid(target)==core
+        tun.inspect_guard()
+        started=time.monotonic()
+        os.kill(core,signal.SIGKILL)
+        lab.wait(lambda:history()[-1]['status']=='limit')
+        lab.wait(lambda:not tun.dns_key_active(key) and tun.default_resolvers()==[lab.ips[0]])
+        lab.wait(lambda:all(r.get('interface')!=name for r in lab.routes()))
+        tun.inspect_guard()
+        probes(None)
+        assert system_probe(lab,zone,'TUN-down',None)
+        assert concurrent_clients(lab,zone,'TUN-down',None)
+        assert not observe(),'DNS bypass after budget exhaustion'
+        assert time.monotonic()-started>=3
+        state=tun.launch('print',target)
+        assert state.returncode==0 and not re.search(r'(?m)^\s*pid = \d+\s*$',state.stdout)
+        assert [e['status'] for e in history()][-2:]==['recovering','limit']
+        tun.inspect_guard()
+        print('PASS DNS fourth crash budget exhausted, PF active, TCP UDP A AAAA blocked fallback=0')
 
 def test_default(lab,cfg,observe):
     # No supplemental zone for these names. Require macOS to select only the
@@ -612,6 +634,7 @@ def test_default(lab,cfg,observe):
             finally:
                 for server in lab.resolvers: server.down.clear()
             test_transitions(lab,native,observe,owner,zone)
+        with tunnel(lab,native),owned_default(lab,native,old) as owner:
             app,folder,target=owner
             _,key=lab.tun.dns_service(folder)
             core=lab.tun.dns_job_pid(target)

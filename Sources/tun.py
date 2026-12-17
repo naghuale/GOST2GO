@@ -390,7 +390,7 @@ def parse_resolvers(data):
 """
 exec(RESOLVER_PARSER)
 DNS_LEASE = RESOLVER_PARSER + r"""
-import contextlib,ctypes as c,hashlib,ipaddress,json,tempfile,os,plistlib,re,select,subprocess,sys,time
+import concurrent.futures,contextlib,ctypes as c,hashlib,ipaddress,json,tempfile,os,plistlib,re,select,subprocess,sys,time
 if os.geteuid()!=0: sys.exit(1)
 owner,core=map(int,sys.argv[1:3])
 job,job_path,interface,anchor,fingerprint=sys.argv[5:10]
@@ -401,10 +401,13 @@ def output(*args):
     return result.stdout+result.stderr if args[0]=="/sbin/pfctl" else result.stdout
 
 def guarded():
-    if 'Status: Enabled' not in output('/sbin/pfctl','-si'): return False
-    if 'anchor "com.apple/*"' not in output('/sbin/pfctl','-sr'): return False
-    rules=output('/sbin/pfctl','-a',anchor,'-sr')
-    return hashlib.sha256(rules.encode()).hexdigest()==fingerprint
+    # Independent read-only checks. All three must finish before kickstart.
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        status=pool.submit(output,'/sbin/pfctl','-si')
+        root=pool.submit(output,'/sbin/pfctl','-sr')
+        rules=pool.submit(output,'/sbin/pfctl','-a',anchor,'-sr')
+        return ('Status: Enabled' in status.result() and 'anchor "com.apple/*"' in root.result()
+                and hashlib.sha256(rules.result().encode()).hexdigest()==fingerprint)
 
 def routed(addr):
     addr=str(ipaddress.ip_address(addr))
@@ -418,11 +421,11 @@ def replacement():
     if not match:
         # Never replace a live job (-k), bootstrap a removed one or start
         # while the original owner is gone or its PF rules have changed.
-        if not guarded() or queue.control([],1,0): sys.exit(6)
         now=time.monotonic()
         attempts[:]=[t for t in attempts if now-t<60]
-        if attempts and now-attempts[-1]<3: return None
         if len(attempts)>=3: sys.exit(7)
+        if attempts and now-attempts[-1]<3: return None
+        if not guarded() or queue.control([],1,0): sys.exit(6)
         attempts.append(now)
         output('/bin/launchctl','kickstart',job)
         return None
@@ -443,7 +446,7 @@ def event(status,elapsed=0):
         try:
             with open(history) as f: rows=json.load(f)['events'][-19:]
         except (OSError,ValueError,TypeError,KeyError): rows=[]
-        rows.append(dict(status=status,time=int(time.time()),ms=elapsed))
+        rows.append(dict(status=status,time=time.time(),ms=elapsed))
         with tempfile.NamedTemporaryFile(mode='w',dir='/private/var/run',delete=False) as f:
             json.dump(dict(session=sys.argv[3],events=rows),f)
             os.fchmod(f.fileno(),0o644)
@@ -485,10 +488,10 @@ with contextlib.closing(select.kqueue()) as queue:
         if any(event.ident==owner for event in ended): break
         started=time.monotonic()
         event("recovering")
+        delay=0
         while time.monotonic()-started<60:
-            # Poll quickly only during startup.
-            delay=.04 if time.monotonic()-started<1 else .25
             if queue.control([],1,delay): sys.exit(0)
+            delay=.02 if time.monotonic()-started<1 else .25
             try:
                 new=replacement()
                 if not new: continue
@@ -499,7 +502,7 @@ with contextlib.closing(select.kqueue()) as queue:
                 event("restored",round((time.monotonic()-started)*1000))
                 break
             except SystemExit as error:
-                if error.code: event("failed")
+                if error.code: event("limit" if error.code==7 else "failed")
                 raise
             except (OSError,subprocess.SubprocessError):
                 continue
