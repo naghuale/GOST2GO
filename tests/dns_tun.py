@@ -1,6 +1,7 @@
 """Only on disposable arm64 runners. Local authenticated DoT/DoH, no public resolver."""
 import concurrent.futures, json, os, select, signal, socket, socketserver, ssl, struct, threading, time
 import privacy_ice
+import base64,contextlib,plistlib,pwd,subprocess
 
 def exact(s,n):
     data=b''
@@ -73,7 +74,7 @@ class Resolver(socketserver.BaseRequestHandler):
 
 def endpoints(lab):
     lab.resolvers=[]
-    for index in range(2):
+    for index in range(3 if hasattr(lab,"lab_pid") else 2):
         srv=socketserver.ThreadingTCPServer(('127.0.0.1',0),Resolver)
         srv.daemon_threads=True
         srv.index=index
@@ -87,10 +88,10 @@ def endpoints(lab):
         threading.Thread(target=srv.serve_forever,daemon=True).start()
     return [s.server_address for s in lab.resolvers]
 
-def query(ip,tcp,timeout):
+def query(ip,tcp,timeout,token=None):
     v6=':' in ip
     qid=os.urandom(2)
-    name=b'\x10'+os.urandom(8).hex().encode()+b'\x04test\0'
+    name=b'\x10'+(token or os.urandom(8).hex()).encode()+b'\x04test\0'
     request=qid+struct.pack('!5H',256,1,0,0,0)+name+struct.pack('!HH',28 if v6 else 1,1)
     with socket.socket(socket.AF_INET6 if v6 else socket.AF_INET,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
         sock.settimeout(timeout)
@@ -112,19 +113,68 @@ def query(ip,tcp,timeout):
         rr=rr[len(name):]
     assert rr[:4]==request[-4:]
     size=16 if v6 else 4
-    for i in range(2):
+    for i in range(3):
         if rr[8:10+size]==reply(request,i)[-size-2:]: return i
     raise AssertionError('unexpected DNS answer')
+
+@contextlib.contextmanager
+def tunnel(lab,cfg):
+    tun=lab.tun
+    cfgfile=lab.base/'dns.json'
+    cfgfile.write_text(json.dumps(cfg))
+    exe=lab.cores/'sing-box/1.14.9/sing-box'
+    tun.DNS_FEED=base64.b64encode((lab.src/'dns_feed.py').read_bytes()).decode()
+    args=tun.launch_args(cfg,exe,cfgfile,str(lab.lab_pid()))
+    label='local.gost2go.dns.'+os.environ['LAB_ID']
+    job=lab.base/'dns.plist'
+    job.write_bytes(plistlib.dumps(dict(Label=label,ProgramArguments=args,
+        WorkingDirectory=str(lab.base),RunAtLoad=True)))
+    job.chmod(0o600)
+    target='system/'+label
+    def ctl(*args):
+        return subprocess.run(['/bin/launchctl',*args],capture_output=True,timeout=10).returncode
+    assert ctl('print',target)!=0
+    assert ctl('bootstrap','system',job)==0
+    try:
+        yield
+    finally:
+        assert ctl('bootout',target)==0
+        lab.wait(lambda:ctl('print',target)!=0)
+
+def journal(lab):
+    account=pwd.getpwuid(lab.exe.stat().st_uid)
+    assert account.pw_uid>=501
+    data=subprocess.check_output(['/usr/bin/python3','-ISB',lab.src/'dns_feed.py','read'],
+        user=account.pw_uid,group=account.pw_gid,extra_groups=[],timeout=4)
+    return json.loads(data)['rows']
+
+def identify(lab,backup):
+    tokens=[os.urandom(8).hex() for _ in range(2)]
+    index=2 if backup else 1
+    assert query(lab.ips[0],True,6,tokens[0])==index
+    answer=subprocess.check_output(['/usr/bin/dig','-r','+tcp','+short','+tries=1','+time=6',
+        '@'+lab.ips[0],tokens[1]+'.test.','A'],timeout=8)
+    assert answer.strip()==('192.0.2.'+str(10+index)).encode()
+    def matched():
+        rows={r['host']:r for r in journal(lab)}
+        return [rows.get(t+'.test',{}) for t in tokens]
+    lab.wait(lambda: all(r.get('status')=='NOERROR' for r in matched()))
+    rows=matched()
+    found=[expected in r['app'].lower() for expected,r in zip(('python','dig'),rows)]
+    print('DNS journal Python/dig',found,'backup',[r['backup'] for r in rows])
+    assert all(found) and all(r['backup']==backup for r in rows)
 
 def check(lab):
     tun=lab.tun
     sink,fallback=privacy_ice.sensor()
     cfg=tun.full_config('1.1.1.1,9.9.9.9')
     kind='https' if lab.fault=='doh' else 'tls'
-    tun.application_rules(cfg,json.dumps({'$dns':'google/'+kind}),'',True)
-    server,=cfg['dns']['servers']
-    assert server['detour']=='xray' and server['tls']['enabled']
-    server['tls'].update(server_name='fixture.test',certificate_path=str(lab.base/'cert'))
+    tun.application_rules(cfg,json.dumps({'$dns':'google/'+kind,'$backup':'quad9','$monitor':'1'}),'',True)
+    primary,backup=cfg['dns']['servers']
+    assert [primary['server'],backup['server']]==['8.8.8.8','9.9.9.9']
+    for server in (primary,backup):
+        assert server['detour']=='xray' and server['tls']['enabled']
+        server['tls'].update(server_name='fixture.test',certificate_path=str(lab.base/'cert'))
     inbound=cfg['inbounds'][0]
     name=inbound['interface_name']
     assert inbound.pop('dns_address')==['8.8.8.8']
@@ -166,9 +216,6 @@ def check(lab):
         with lab.patch.object(tun,'guard_rules',return_value=scoped):
             tun.arm_guard(name,'1.1.1.1,9.9.9.9','443,443')
         phase('before')
-        sb=lab.start('sing-box',cfg)
-        lab.wait(lambda:at(name))
-        phase('A',0)
         stop=threading.Event()
         def continuous():
             rounds=0
@@ -180,30 +227,45 @@ def check(lab):
         with concurrent.futures.ThreadPoolExecutor(1) as pool:
             traffic=pool.submit(continuous)
             try:
-                old=lab.lab_pid()
-                lab.smart()
-                assert lab.lab_pid()!=old and at(name)
-                phase('Smart-B',1)
-                old=lab.lab_pid()
-                os.kill(old,signal.SIGKILL)
-                lab.wait(lambda:not lab.engine.identity(old))
-                lab.unload()
-                phase('Xray-down')
-                assert lab.boot()!=old
-                phase('Xray-restored',1)
-                resolver=lab.resolvers[1]
-                resolver.down.set()
-                phase('resolver-down')
-                assert resolver.refused>0
-                resolver.down.clear()
-                phase('resolver-restored',1)
-                lab.kill(sb)
+                with tunnel(lab,cfg):
+                    lab.wait(lambda:at(name))
+                    phase('A',0)
+                    old=lab.lab_pid()
+                    lab.smart()
+                    assert lab.lab_pid()!=old and at(name)
+                    phase('Smart-B',1)
+                    identify(lab,False)
+                    main,spare=lab.resolvers[1:]
+                    assert spare.answers==0
+                    main.down.set()
+                    phase('backup',2)
+                    assert main.refused>=4 and spare.answers>=4
+                    identify(lab,True)
+                    spare.down.set()
+                    counters=[s.refused for s in (main,spare)]
+                    phase('both-down')
+                    assert all(s.refused>=n+4 for s,n in zip((main,spare),counters))
+                    spare.down.clear()
+                    phase('backup-restored',2)
+                    main.down.clear()
+                    phase('primary-restored',1)
+                    old=lab.lab_pid()
+                    os.kill(old,signal.SIGKILL)
+                    lab.wait(lambda:not lab.engine.identity(old))
+                    lab.unload()
+                    phase('Xray-down')
+                    assert lab.boot()!=old
+                    phase('Xray-restored',1)
                 lab.wait(lambda:at(fallback))
                 phase('TUN-down')
-                sb=lab.start('sing-box',cfg)
-                lab.wait(lambda:at(name))
-                phase('TUN-restored',1)
-            finally: stop.set()
+                with tunnel(lab,cfg):
+                    lab.wait(lambda:at(name))
+                    phase('TUN-restored',1)
+                    identify(lab,False)
+            finally:
+                stop.set()
             rounds=traffic.result()
-        assert rounds>0 and not observe()
-        print('PASS DNS',lab.fault,'continuous rounds',rounds,'fallback=0')
+        assert rounds>0
+        print('DNS background rounds',rounds)
+        assert not observe()
+        print('PASS DNS',lab.fault,'launchd failover attribution fallback=0')

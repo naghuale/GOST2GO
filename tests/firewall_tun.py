@@ -31,8 +31,14 @@ def setup_lab(root):
 
 def runtime(profile):
     port=profile['outbounds'][0]['settings']['servers'][0]['port']
-    return dict(log=dict(loglevel='warning'),inbounds=profile['inbounds'],outbounds=[
+    cfg=dict(log=dict(loglevel='warning'),inbounds=profile['inbounds'],outbounds=[
         dict(protocol='freedom',sendThrough='127.0.0.1',settings=dict(redirect='127.0.0.1:'+str(port)))])
+
+    if fault in ('doh','dot'):
+        cfg['outbounds'].append(dict(protocol='freedom',tag='backup',sendThrough='127.0.0.1',
+            settings=dict(redirect='127.0.0.1:'+str(endpoints[2][1]))))
+        cfg['routing']=dict(rules=[dict(type='field',ip=['9.9.9.9/32'],outboundTag='backup')])
+    return cfg
 
 def job():
     return engine.domain+'/'+engine.label('xray')

@@ -1,0 +1,108 @@
+"""Unprivileged reader for the private sing-box pipe. Keep only DNS summaries in RAM."""
+import collections,json,os,re,socket,stat,sys,threading,time
+from pathlib import Path
+
+def endpoint():
+    return Path('/private/tmp')/('gost2go-dns-'+str(os.getuid()))/'events'
+
+def snapshot(clear=False):
+    path=endpoint()
+    st=path.parent.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077:
+        raise PermissionError()
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(1)
+        s.connect(str(path))
+        s.sendall(b'C' if clear else b'R')
+        return s.makefile('rb').read(262144)
+
+class Journal:
+    def __init__(self,backup):
+        self.backup=backup
+        self.lock=threading.Lock()
+        self.apps=collections.OrderedDict()
+        self.reset()
+
+    def reset(self):
+        self.rows=collections.deque(maxlen=200)
+        self.pending={}
+        self.total=self.failed=self.retries=0
+
+    def data(self,clear=False):
+        with self.lock:
+            if clear: self.reset()
+            return json.dumps(dict(total=self.total,failed=self.failed,retries=self.retries,
+                                   rows=list(self.rows)),ensure_ascii=False).encode()
+
+    def parse(self,line):
+        if 'dns: ' not in line and 'found process path:' not in line and 'inbound connection from' not in line: return
+        text=re.sub(r'\x1b\[[0-9;]*m','',line).strip()
+        match=re.match(r'(INFO|DEBUG|ERROR)\[\d+\] \[(\d+) [^]]+\] (.*)',text)
+        if not match: return
+        level,key,msg=match.groups()
+        if 'inbound connection from' in msg: self.apps.pop(key,None)
+        if msg.startswith('router: found process path: '):
+            path=msg.split('path: ',1)[1].split(', user')[0]
+            self.apps[key]=Path(path.split('.app/')[0]).name[:64]
+            if len(self.apps)>2048: self.apps.popitem(last=False)
+            return
+        if not msg.startswith('dns: ') or level=='INFO': return
+        msg=msg[5:]
+        start=re.fullmatch(r'exchange ([a-zA-Z0-9_.-]{1,253}) IN ([A-Z0-9]+)',msg)
+        end=re.match(r'(exchanged|cached|optimistic) (\S+) ([A-Z0-9]+)',msg)
+        error=re.match(r'exchange failed for (\S+) IN ([A-Z0-9]+)',msg)
+        if not (start or end or error): return
+        host=(end[2] if end else (start or error)[1]).rstrip('.').lower()
+        ident=(key,host)
+        with self.lock:
+            if start:
+                self.total+=1
+                row=dict(id=self.total,host=host,kind=start[2],app=self.apps.get(key,''),stamp=time.time(),
+                         status='…',ms=0,backup=False)
+                if len(self.rows)==200:
+                    old=self.rows[-1]
+                    self.pending.pop(old['id'],None)
+                self.rows.appendleft(row)
+                self.pending[row['id']]=(ident,time.monotonic(),row)
+                return
+            for number,(pair,at,row) in list(self.pending.items()):
+                if pair!=ident or (error and row['kind']!=error[2]): continue
+                status=end[3] if end else 'ERROR'
+                if self.backup and not row['backup'] and status not in ('NOERROR','NXDOMAIN','REFUSED'):
+                    row['backup']=True
+                    self.retries+=1
+                    return
+                row.update(status=status,ms=max(0,round((time.monotonic()-at)*1000)))
+                if status not in ('NOERROR','NXDOMAIN'): self.failed+=1
+                del self.pending[number]
+                return
+
+def serve(journal):
+    path=endpoint()
+    path.parent.mkdir(mode=0o700,exist_ok=True)
+    st=path.parent.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid!=os.getuid() or st.st_mode&0o077: return
+    if path.is_socket(): path.unlink()
+    with socket.socket(socket.AF_UNIX) as s:
+        s.bind(str(path))
+        s.listen(2)
+        while True:
+            conn,_=s.accept()
+            with conn:
+                try:
+                    conn.settimeout(.4)
+                    command=conn.recv(1)
+                    if command in (b'C',b'R'): conn.sendall(journal.data(command==b'C'))
+                except OSError: pass
+
+if __name__=='__main__':
+    if not os.getuid(): sys.exit(1)
+    if sys.argv[1] in ('read','clear'):
+        try: sys.stdout.buffer.write(snapshot(sys.argv[1]=='clear'))
+        except OSError: sys.exit(1)
+    else:
+        journal=Journal(sys.argv[1]=='backup')
+        threading.Thread(target=serve,args=(journal,),daemon=True).start()
+        for line in sys.stdin.buffer:
+            try: journal.parse(line[:4096].decode('utf8','replace'))
+            except (ValueError,IndexError,KeyError): pass

@@ -117,8 +117,21 @@ def encrypted_dns(selection):
     if transport=='https': server['path']='/dns-query'
     return dict(servers=[server],final='secure')
 
-def protect_dns(config,selection,apps):
+def protect_dns(config,selection,apps,backup=None,monitor=False):
     config['dns']=encrypted_dns(selection)
+    if backup is not None:
+        if backup not in DNS_PROVIDERS or backup==selection.split('/')[0]:
+            raise ValueError('Choose a distinct fallback resolver')
+        second=encrypted_dns(backup+'/'+selection.split('/')[1])['servers'][0]
+        second['tag']='backup'
+        # Explicit bootstrap resolver for direct readiness probes in 1.14.
+        config['route']['default_domain_resolver']='secure'
+        config['dns'].update(servers=config['dns']['servers']+[second],final='backup',rules=[
+            dict(action='evaluate',server='secure',timeout='3s'),
+            *[dict(match_response=True,response_rcode=code,action='respond') for code in ('NOERROR','NXDOMAIN','REFUSED')]])
+    if monitor:
+        config['log']=dict(level='debug',disabled=False)
+        config['route']['find_process']=True
     # Explicit addresses prevent automatic handling ahead of process restrictions.
     inbound=config['inbounds'][0]
     resolver=ipaddress.ip_address(config['dns']['servers'][0]['server'])
@@ -144,7 +157,10 @@ def application_rules(config, raw, uplink, guarded=False, bridge=None):
     if isinstance(apps,dict) and '$dns' in apps:
         if not guarded: raise ValueError('DNS requires Kill Switch')
         selection=apps.pop('$dns')
-        protect_dns(config,selection,apps)
+        backup=apps.pop('$backup',None)
+        monitor=apps.pop('$monitor','0')
+        if monitor not in ('0','1'): raise ValueError('Invalid monitor flag')
+        protect_dns(config,selection,apps,backup,monitor=='1')
     if not isinstance(apps,dict) or len(apps)>32:
         raise ValueError('Invalid application rules')
     if apps: config['route']['find_process']=True
@@ -426,6 +442,32 @@ def make_config(target,name='auto',other='',process='',inverse='0',dual=False):
         obj['route']={'rules':[{'process_name':[process],'action':'route','outbound':'xray' if inverse=='1' else 'alternate'}],
                       'final':'alternate' if inverse=='1' else 'xray'}
     return obj
+# Keep the original launchd PID and executable after setup. Only the helper
+# running as the Xray user consumes diagnostics. Never persist debug lines.
+DNS_BOOT = """
+import base64,os,pwd,subprocess,sys
+uid=int(sys.argv[1])
+if uid<501 or os.stat('/dev/console').st_uid!=uid: raise PermissionError()
+account=pwd.getpwuid(uid)
+reader=subprocess.Popen(['/usr/bin/python3','-ISBu','-c',base64.b64decode(sys.argv[2]).decode(),sys.argv[3]],
+    stdin=subprocess.PIPE,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
+    cwd='/',env={'PATH':'/usr/bin:/bin'},user=uid,group=account.pw_gid,extra_groups=[])
+os.dup2(reader.stdin.fileno(),1)
+os.dup2(reader.stdin.fileno(),2)
+os.execv(sys.argv[4],sys.argv[4:])
+"""
+
+def launch_args(config,exe,cfg,pid):
+    args=[str(exe),'run','-c',str(cfg)]
+    if config['log'].get('level')!='debug': return args
+    check_listener(pid)
+    uid=int(subprocess.check_output(['/bin/ps','-p',pid,'-o','uid='],timeout=3))
+    if uid<501 or uid!=os.stat('/dev/console').st_uid: raise PermissionError()
+    feed=globals().get('DNS_FEED','')
+    if not feed: raise ValueError('Missing DNS reader')
+    mode='backup' if config['dns']['final']=='backup' else 'primary'
+    return ['/usr/bin/python3','-ISBu','-c',DNS_BOOT,str(uid),feed,mode]+args
+
 def main():
     if sys.argv[1:]==['suggest']:
         print(' · '.join(tunnel_addresses(False)))
@@ -474,7 +516,7 @@ def main():
         cfg.write_text(json.dumps(config))
         subprocess.run([exe,'check','-c',cfg],check=True,timeout=15)
         job=folder/'job.plist'
-        job.write_bytes(plistlib.dumps(dict(Label=LABEL,ProgramArguments=[str(exe),'run','-c',str(cfg)],
+        job.write_bytes(plistlib.dumps(dict(Label=LABEL,ProgramArguments=launch_args(config,exe,cfg,process),
             EnvironmentVariables=ask_environment(config) if action=='guard' else {},
             RunAtLoad=True,WorkingDirectory=str(folder),StandardErrorPath=str(folder/'error.log'))))
         if full:
