@@ -402,7 +402,7 @@ def local_probe(lab,host):
     print('PASS DNS local A AAAA upstream=0')
 
 @contextlib.contextmanager
-def owned_default(lab,cfg,old):
+def owned_default(lab,cfg,old,buffered=False):
     import tempfile
     from pathlib import Path
     account=pwd.getpwuid(lab.exe.stat().st_uid)
@@ -414,7 +414,7 @@ def owned_default(lab,cfg,old):
         folder=Path(tmp)
         try:
             assert select.select([app.stdout],[],[],5)[0] and int(app.stdout.readline())==app.pid
-            lab.tun.begin_dns(folder,app.pid,target,name,lab.ips[1])
+            lab.tun.begin_dns(folder,app.pid,target,name,lab.ips[1],buffered)
             print('PASS DNS production session started')
             yield app,folder,target
         finally:
@@ -604,6 +604,62 @@ def test_transitions(lab,cfg,observe,owner,zone):
         tun.inspect_guard()
         print('PASS DNS fourth crash budget exhausted, PF active, TCP UDP A AAAA blocked fallback=0')
 
+def test_buffer(lab,native,observe,old):
+    # Exercise the production loopback service separately. Direct 140 ms
+    # probes above are not retried, reclassified or pooled with these results.
+    tun=lab.tun
+    zone='g2g'+os.urandom(6).hex()+'.test'
+    with tunnel(lab,native),owned_default(lab,native,old,buffered=True) as owner:
+        app,folder,target=owner
+        label,key=tun.dns_service(folder)
+        watcher=tun.dns_job_pid('system/'+label)
+        def assigned():
+            return tun.dns_key_active(key) and tun.default_resolvers()==['127.0.0.1']
+        def send(tcp):
+            start=time.monotonic()
+            value=query('127.0.0.1',tcp,2)
+            assert value in (None,1),'unexpected buffered answer'
+            return value,round(1000*(time.monotonic()-start))
+        assert assigned()
+        time.sleep(1)
+        for tcp in (False,True):
+            result=send(tcp)
+            print('DNS buffer baseline',tcp,result)
+            assert result[0]==1
+        assert system_probe(lab,zone,'continuous',1)
+        assert not observe()
+        for cycle in range(3):
+            if cycle: time.sleep(3.2)
+            core=tun.dns_job_pid(target)
+            tun.inspect_guard()
+            assert assigned()
+            with concurrent.futures.ThreadPoolExecutor(12) as pool:
+                os.kill(core,signal.SIGKILL)
+                started=time.monotonic()
+                # Submit fresh queries during the gap and measure the same
+                # requests to completion, without any retry by the client.
+                time.sleep(.025)
+                assert assigned()
+                system=pool.submit(system_probe,lab,zone,'continuous',1)
+                jobs=[]
+                for _ in range(5):
+                    jobs.extend(pool.submit(send,tcp) for tcp in (False,True))
+                    time.sleep(.025)
+                rows=[job.result() for job in jobs]
+                ok=system.result()
+            print('DNS buffer cycle',cycle+1,'UDP TCP replies',*[sum(r[0]==1 for r in rows[i::2]) for i in range(2)],
+                  'of 5 each max ms',max(r[1] for r in rows),'system',ok)
+            assert ok and time.monotonic()-started<5
+            assert tun.dns_job_pid(target)!=core and tun.dns_job_pid('system/'+label)==watcher
+            assert assigned() and not observe(),'buffered DNS bypass'
+            tun.inspect_guard()
+            if not cycle: total=0
+            total+=sum(r[0]==1 for r in rows)
+        print('DNS buffered answered',total,'of 30')
+        assert total>=29
+    assert not observe()
+    print('PASS DNS buffered lease cleanup fallback=0')
+
 def test_default(lab,cfg,observe):
     # No supplemental zone for these names. Require macOS to select only the
     # lab address before asking the system APIs. Never probe the old resolver.
@@ -671,6 +727,7 @@ def test_default(lab,cfg,observe):
                 lab.tun.inspect_guard()
                 print('PASS DNS normal stop restored')
         assert not observe(),'stop bypass'
+        test_buffer(lab,native,observe,old)
     finally:
         lab.wait(lambda:lab.tun.default_resolvers()==old)
         print('PASS DNS default restored')

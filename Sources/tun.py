@@ -400,6 +400,97 @@ def output(*args):
     # Match pf() exactly, including any pfctl diagnostics in the saved hash.
     return result.stdout+result.stderr if args[0]=="/sbin/pfctl" else result.stdout
 
+# Loopback is retained by the lease holder, not the restarting core. Only
+# standard DNS questions may enter the bounded queue. No disk or ISP fallback.
+import queue as fifo,socket,threading
+local='127.0.0.1'
+buffered=sys.argv[11]=='1'
+ready=threading.Event()
+pending=fifo.Queue(64)
+generation=0
+
+def read_exact(sock,count,until):
+    data=b''
+    while len(data)<count:
+        sock.settimeout(max(0,until-time.monotonic()))
+        part=sock.recv(count-len(data))
+        if not part: raise EOFError
+        data+=part
+    return data
+
+def packet(sock,until):
+    length=int.from_bytes(read_exact(sock,2,until),'big')
+    if not 12<=length<=65535: raise EOFError
+    return read_exact(sock,length,until)
+
+def relay(data,tcp,until):
+    addr=sys.argv[4]
+    family,level,option=(socket.AF_INET6, socket.IPPROTO_IPV6,125) if ':' in addr else (socket.AF_INET,socket.IPPROTO_IP,25)
+    while time.monotonic()<until:
+        if not ready.wait(max(0,until-time.monotonic())): return
+        epoch=generation
+        try:
+            with socket.socket(family,socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as out:
+                # Darwin IPV6_BOUND_IF / IP_BOUND_IF. Never send unbound.
+                out.setsockopt(level,option,socket.if_nametoindex(interface))
+                if not ready.is_set() or epoch!=generation: continue
+                out.settimeout(max(0,until-time.monotonic()))
+                out.connect((addr,53))
+                out.sendall(len(data).to_bytes(2,'big')+data if tcp else data)
+                answer=packet(out,until) if tcp else out.recv(65535)
+                if (epoch==generation and ready.is_set() and len(answer)>=12
+                        and answer[:2]==data[:2] and answer[2]&128): return answer
+        except (OSError,EOFError):
+            if ready.is_set() and epoch==generation: return
+
+def serve():
+    while True:
+        conn,udp,peer,data,until=pending.get()
+        try:
+            if time.monotonic()>=until: continue
+            if conn: data=packet(conn,min(until,time.monotonic()+.35))
+            if not (12<=len(data)<=4096 and not data[2]&0xf8 and data[4:6]==b'\x00\x01'): continue
+            result=relay(data,conn is not None,until)
+            if result and time.monotonic()<until:
+                if conn:
+                    conn.settimeout(.1)
+                    conn.sendall(len(result).to_bytes(2,'big')+result)
+                else: udp.sendto(result,peer)
+        except (OSError,EOFError): pass
+        finally:
+            if conn: conn.close()
+            pending.task_done()
+
+def receive(listener,tcp):
+    while True:
+        conn=None
+        try:
+            if tcp:
+                conn,peer=listener.accept()
+                data=None
+            else:
+                data,peer=listener.recvfrom(4097)
+            if peer[0]!=local:
+                if conn: conn.close()
+                continue
+            pending.put_nowait((conn,listener,peer,data,time.monotonic()+1.8))
+        except fifo.Full:
+            if conn: conn.close()
+        except OSError:
+            time.sleep(.05)
+
+def start_buffer():
+    udp=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    tcp=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    udp.bind((local,53))
+    tcp.bind((local,53))
+    tcp.listen(32)
+    for _ in range(12):
+        threading.Thread(target=serve,daemon=True).start()
+    for listener in (udp,tcp):
+        threading.Thread(target=receive,args=(listener,listener is tcp),daemon=True).start()
+    ready.set()
+
 def guarded():
     # Independent read-only checks. All three must finish before kickstart.
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
@@ -433,7 +524,7 @@ def replacement():
     # A competing default may win. Require every selected address and
     # our own address to enter the same port-53 interception path.
     selected=parse_resolvers(output('/usr/sbin/scutil','--dns'))
-    if not selected or not all(routed(ip) for ip in set(selected+[sys.argv[4]])): return None
+    if not selected or not all((buffered and ip==local) or routed(ip) for ip in set(selected+[sys.argv[4]])): return None
     if not guarded(): sys.exit(6)
     return int(match[1])
 
@@ -448,7 +539,7 @@ def event(status,elapsed=0):
         except (OSError,ValueError,TypeError,KeyError): rows=[]
         rows.append(dict(status=status,time=time.time(),ms=elapsed))
         with tempfile.NamedTemporaryFile(mode='w',dir='/private/var/run',delete=False) as f:
-            json.dump(dict(session=sys.argv[3],events=rows),f)
+            json.dump(dict(session=sys.argv[3],buffered=buffered,events=rows),f)
             os.fchmod(f.fileno(),0o644)
         os.replace(f.name,history)
     except (OSError,ValueError,TypeError,AttributeError): pass
@@ -475,7 +566,8 @@ with contextlib.closing(select.kqueue()) as queue:
     create=function(sc,'SCDynamicStoreCreate',ptr,ptr,ptr,ptr,ptr)
     title=obj('GOST2GO DNS')
     key=obj(sys.argv[3])
-    policy=obj(dict(ServerAddresses=[sys.argv[4]],SupplementalMatchDomains=[''],
+    if buffered: start_buffer()
+    policy=obj(dict(ServerAddresses=[local if buffered else sys.argv[4]],SupplementalMatchDomains=[''],
                     SearchOrder=1,SupplementalMatchOrders=[1],ServerTimeout=1))
     add=function(sc,'SCDynamicStoreAddTemporaryValue',c.c_ubyte,ptr,ptr,ptr)
     # Keep the temporary DNS preference during a crash. PF stays armed
@@ -485,6 +577,8 @@ with contextlib.closing(select.kqueue()) as queue:
     event("active")
     while True:
         ended=queue.control([],2,None)
+        ready.clear()
+        generation+=1
         if any(event.ident==owner for event in ended): break
         started=time.monotonic()
         event("recovering")
@@ -499,6 +593,7 @@ with contextlib.closing(select.kqueue()) as queue:
                     flags=select.KQ_EV_ADD|select.KQ_EV_ONESHOT,fflags=select.KQ_NOTE_EXIT)
                 if queue.control([watch],2,0): sys.exit(0)
                 core=new
+                ready.set()
                 event("restored",round((time.monotonic()-started)*1000))
                 break
             except SystemExit as error:
@@ -534,7 +629,7 @@ def dns_launch_policy():
     # The watcher separately enforces a three-second gap and three starts/min.
     return dict(ThrottleInterval=1)
 
-def begin_dns(folder,owner,tun_job,name,ip):
+def begin_dns(folder,owner,tun_job,name,ip,buffered=False):
     inspect_guard()
     if not isinstance(owner,int) or owner<=1 or route_to(ip).get('interface')!=name:
         raise RuntimeError('DNS requires an active app and TUN route')
@@ -546,14 +641,14 @@ def begin_dns(folder,owner,tun_job,name,ip):
     path_match=re.search(r'(?m)^\s*path = (.+)$',launch('print',tun_job).stdout)
     if not path_match: raise RuntimeError('Cannot identify TUN service')
     args=['/usr/bin/python3','-ISBu','-c',DNS_LEASE,str(owner),str(dns_job_pid(tun_job)),key,ip,
-          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint'],str(uid)]
+          tun_job,path_match[1].strip(),name,guard['anchor'],guard['fingerprint'],str(uid),str(int(buffered))]
     with path.open('xb') as f:
         os.fchmod(f.fileno(),0o600)
         plistlib.dump(dict(Label=label,ProgramArguments=args,RunAtLoad=True,
                            WorkingDirectory=str(folder)),f)
     if launch('bootstrap','system',str(path)).returncode: raise RuntimeError('DNS session start failed')
     for _ in range(40):
-        if dns_key_active(key) and default_resolvers()==[ip]:
+        if dns_key_active(key) and default_resolvers()==['127.0.0.1' if buffered else ip]:
             dns_job_pid('system/'+label)
             return
         time.sleep(.15)
@@ -789,7 +884,9 @@ def main():
             if action=='guard':
                 inspect_guard()
                 if dns_ip:
-                    begin_dns(folder,globals().get('DNS_APP_PID'),JOB,name,dns_ip)
+                    # Never hide process identity from per-app access controls.
+                    buffered=not any(not k.startswith('$') for k in json.loads(other))
+                    begin_dns(folder,globals().get('DNS_APP_PID'),JOB,name,dns_ip,buffered)
                 if len(targets)==2:
                     marker=BASE/'pair.tmp'
                     with marker.open('x') as out:
