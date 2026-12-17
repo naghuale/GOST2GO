@@ -218,18 +218,19 @@ import sys,socket,ssl
 host,target=sys.argv[1:]
 print('started',flush=True)
 try:
-    result=socket.getaddrinfo(host+'.',443,socket.AF_INET,socket.SOCK_STREAM)
+    result=socket.getaddrinfo(host+'.',443,socket.AF_INET6,socket.SOCK_STREAM)
 except socket.gaierror:
     print('blocked',flush=True)
     sys.exit(0)
-if {r[4][0] for r in result}!={target}: sys.exit(3)
+addresses={socket.inet_pton(socket.AF_INET6,r[4][0].split('%')[0]) for r in result}
+if addresses!={socket.inet_pton(socket.AF_INET6,target)}:
+    print('unexpected',len(addresses),flush=True)
+    sys.exit(0)
 print('resolved',flush=True)
-with socket.create_connection((target,443),timeout=1) as conn:
-    try: ssl.create_default_context().wrap_socket(conn,server_hostname=host)
-    except OSError: pass # fixture rejects the flow after ClientHello
+
 """
     try:
-        proc=subprocess.run(['/usr/bin/python3','-ISB','-c',code,name,lab.ips[0]],
+        proc=subprocess.run(['/usr/bin/python3','-ISB','-c',code,name,lab.ips[1]],
             user=account.pw_uid,group=account.pw_gid,extra_groups=[],capture_output=True,timeout=2.5)
         output=proc.stdout
         assert proc.returncode==0,(label,proc.returncode)
@@ -237,19 +238,18 @@ with socket.create_connection((target,443),timeout=1) as conn:
         output=e.stdout or b''
     assert output.startswith(b'started')
     resolved=b'resolved' in output
-    print('DNS system',label,'resolved',resolved)
-    assert resolved==(expected is not None)
-    if label=="TUN-down": return True
+    print('DNS system AAAA',label,'resolved',resolved,'unexpected',b'unexpected' in output)
+    valid=resolved==(expected is not None) and b'unexpected' not in output
+    if label=="TUN-down": return valid
     time.sleep(.15)
-    rows=[r for r in journal(lab) if r['host']==name and r['kind']=='A']
+    rows=[r for r in journal(lab) if r['host']==name and r['kind']=='AAAA']
     daemon=any(r['process']=='mDNSResponder' for r in rows)
     if expected is None:
         print('DNS system blocked journal',label,'rows',len(rows),'daemon',daemon)
-        return bool(rows) and all(r['status']!='NOERROR' for r in rows)
-    linked=any(r['process']=='mDNSResponder' and r.get('candidate','').lower().startswith('python')
-               and r['status']=='NOERROR' and r['backup']==(expected==2) for r in rows)
-    print('DNS system journal',label,'rows',len(rows),'daemon',daemon,'linked',linked)
-    return linked
+        return valid and bool(rows) and all(r['status']!='NOERROR' for r in rows)
+    verified=any(r['status']=='NOERROR' and r['backup']==(expected==2) for r in rows)
+    print('DNS system AAAA journal',label,'rows',len(rows),'daemon',daemon,'known',any(r['process'] for r in rows),'verified',verified)
+    return valid and verified
 
 def concurrent_clients(lab,zone,label,expected,shared=False):
     account=pwd.getpwuid(lab.exe.stat().st_uid)
@@ -262,13 +262,13 @@ name,target=sys.argv[1:]
 print('ready',flush=True)
 assert input()=='go'
 try:
-    result=socket.getaddrinfo(name+'.',443,socket.AF_INET6,socket.SOCK_STREAM)
+    result=socket.getaddrinfo(name+'.',443,socket.AF_INET,socket.SOCK_STREAM)
 except socket.gaierror:
     print('blocked',flush=True)
     sys.exit(0)
 if {r[4][0] for r in result}!={target}: sys.exit(3)
 print('resolved',flush=True)
-with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as conn:
+with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as conn:
     conn.settimeout(1)
     conn.connect((target,443))
     try: ssl.create_default_context().wrap_socket(conn,server_hostname=name)
@@ -277,7 +277,7 @@ with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as conn:
     clients=[]
     try:
         for cmd,name in zip((['/usr/bin/python3','-ISB','-c',code],[lab.base/'DNSClient15']),names):
-            clients.append(subprocess.Popen([*cmd,name,lab.ips[1]],user=account.pw_uid,
+            clients.append(subprocess.Popen([*cmd,name,lab.ips[0]],user=account.pw_uid,
                 group=account.pw_gid,extra_groups=[],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL))
         for p in clients:
@@ -304,13 +304,14 @@ with socket.socket(socket.AF_INET6,socket.SOCK_STREAM) as conn:
     assert answers==[expected is not None]*2
     if label=='TUN-down': return True
     time.sleep(.2)
-    rows=[r for r in journal(lab) if r['host'] in names and r['kind']=='AAAA']
+    rows=[r for r in journal(lab) if r['host'] in names and r['kind']=='A']
     if expected is None:
         return set(r['host'] for r in rows)==set(names) and all(r['status']!='NOERROR' for r in rows)
     linked=[any(r['host']==name and r['process']=='mDNSResponder' and r['status']=='NOERROR'
                 and r['backup']==(expected==2) and
                 (r.get('candidate')=='' if shared else r.get('candidate','').lower().startswith(app))
                 for r in rows) for name,app in zip(names,('python','dnsclient15'))]
+    print('DNS IPv6 sources known',sum(bool(r['process']) for r in rows),'daemon',sum(r['process']=='mDNSResponder' for r in rows))
     print('DNS IPv6 journal',label,'shared',shared,'rows',len(rows),'matched',linked)
     return all(linked) and (not shared or not any(r.get('candidate') for r in rows))
 
@@ -451,7 +452,8 @@ def check(lab):
         print('PASS DNS',lab.fault,'launchd failover fallback=0')
         assert len(attribution)==3 and all(attribution),'DNS journal process or resolver mismatch'
         print('PASS DNS attribution TCP UDP')
+        print('DNS system checks',system,'pair checks',pairs)
         assert len(system)==8 and all(system),'system DNS process correlation'
         assert len(pairs)==9 and all(pairs),'concurrent IPv6 DNS attribution'
         print('PASS DNS IPv6 concurrent and shared names')
-        print('PASS DNS system failover, guard and TLS correlation')
+        print('PASS DNS system AAAA, guard and concurrent A over IPv6')

@@ -15,12 +15,12 @@ final class MetadataProbe: NEDNSProxyProvider {
 
 let name = CommandLine.arguments[1]
 let target = CommandLine.arguments[2]
-guard target == "2001:db8:1::42", name.hasSuffix(".test") else { exit(2) }
+guard target == "192.0.2.42", name.hasSuffix(".test") else { exit(2) }
 print("ready")
 fflush(stdout)
 guard readLine() == "go" else { exit(2) }
 var hints = addrinfo()
-hints.ai_family = AF_INET6
+hints.ai_family = AF_INET
 hints.ai_socktype = SOCK_STREAM
 var results: UnsafeMutablePointer<addrinfo>?
 guard getaddrinfo(name+".", "443", &hints, &results) == 0, let result = results else {
