@@ -8,6 +8,9 @@ import Darwin
         let child=Process(), input=Pipe(), events=Pipe()
         let resumed=args.last=="--resume-ask"
         let soak=ProcessInfo.processInfo.environment["LAB_SOAK"]=="1"
+        let quick=ProcessInfo.processInfo.environment["LAB_QUICK"]==args[2]
+        var trials=[AskTarget:Int]()
+        var blocks=[AskTarget:AskRule]()
         var recording=resumed
         var route=[String:Int]()
         if !resumed {
@@ -82,7 +85,23 @@ import Darwin
                     let identity=FirewallIdentity.read(pid:pid,path:target.path)
                     guard (pid==Int32(args[3]) && identity != nil) || (pid==0 && net != "TCP") else { exit(4) }
                     let deny=target.port==8124 || target.port==8444
-                    let saved=deny ? [AskRule(target:target,allow:false)] : []
+                    var saved=deny ? [AskRule(target:target,allow:false)] : []
+                    if quick {
+                        let step=trials[target,default:0]
+                        trials[target]=step+1
+                        if step==0 {
+                            guard let rule=QuickPolicy.add(target,allow:false,pin:nil,saved:[],temporary:[])?.first else { exit(11) }
+                            blocks[target]=rule
+                        } else if step==1 {
+                            guard let old=blocks[target],var updated=QuickPolicy.extend(old,in:[old])?.first,
+                                  updated.expires==old.expires?.addingTimeInterval(900) else { exit(12) }
+                            // Compress only the lab deadline after checking the actual increment.
+                            updated.expires=Date().addingTimeInterval(2)
+                            blocks[target]=updated
+                        } else if step != 2 || (blocks[target]?.expires ?? .distantFuture)>Date() { exit(13) }
+                        guard let block=blocks[target] else { exit(14) }
+                        saved=[block]
+                    }
                     let result=AskPolicy.resolve(target,pin:identity?.pin,saved:saved,temporary:[],silent:args[2]=="silent")
                     try report(net+" "+(result==nil ? "manual" : (result==true ? "automatic" : "deny")))
                     if target.port==9443 { continue }

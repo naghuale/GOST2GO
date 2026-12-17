@@ -104,6 +104,10 @@ assert __debug__ and sys.platform=='darwin' and os.getuid()==0
 import resource
 count=int(sys.argv[4])
 fault=sys.argv[5] if len(sys.argv)>5 else None
+quick=fault[6:] if fault in ('quick-manual','quick-silent') else None
+if quick:
+    assert os.uname().machine=='arm64'
+    fault=None
 assert fault in (None,"manual","silent","privacy","rtc","doh","dot")
 if fault in ('privacy','rtc','doh','dot'):
     assert os.uname().machine=='arm64'
@@ -679,7 +683,7 @@ def run(mode,x):
         log.write_text('')
         args=[str(base/'controller'),str(Path(__file__).resolve()),mode,str(os.getpid()),str(log)]
         control=launch(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,
-            env={**os.environ,'LAB_FIXTURE':str(base),'LAB_SOAK':str(int(bool(fault))),'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
+            env={**os.environ,'LAB_QUICK':quick or '','LAB_FIXTURE':str(base),'LAB_SOAK':str(int(bool(fault))),'LAB_XRAY':str(x.pid),'LAB_RESTART':json.dumps(args+['--resume-ask'])})
         port,pin,worker=read(control).split()
         if fault: guard_control=control,worker
         token=tun.application_rules(cfg,json.dumps({path:'ASK'}),'',True,port+':'+pin)
@@ -759,6 +763,20 @@ def run(mode,x):
                     stop_guard()
                     assert clean.returncode==0
                     print('PASS orderly supervisor shutdown')
+        elif quick:
+            decision='automatic' if mode=='silent' else 'manual'
+            for ip,num,is_quic in [(ips[0],8123,False),(ips[1],8443,True)]:
+                net='QUIC' if is_quic else 'UDP'
+                for step in ('blocked','extended','expired'):
+                    if step=='expired': time.sleep(2.2)
+                    allow=step=='expired'
+                    datagram(ip,num,is_quic,allow)
+                    event=read(control)
+                    print('QUICK',mode,step,event)
+                    assert event==net+' '+(decision if allow else 'deny')
+                    tun.inspect_guard()
+            assert 'firewall_tun.py worker' in subprocess.check_output(['/bin/ps','-p',worker,'-o','command='],text=True)
+            os.kill(int(worker),15)
         else:
             decision='automatic' if mode=='silent' else 'manual'
             for ip,num,is_quic,allow in [(ips[0],8124,False,False),(ips[1],8444,True,False),
@@ -866,7 +884,7 @@ try:
             settings=dict(udp=True,ip='127.0.0.1'))],outbounds=[dict(protocol='freedom',sendThrough='127.0.0.1',
             settings=dict(redirect='127.0.0.1:'+str(endpoints[0][1])))])
         x=start('xray',config)
-        for mode in ('NO-QUIC','PROXY','TCP-ONLY','manual','silent'): run(mode,x)
+        for mode in ([quick] if quick else ['NO-QUIC','PROXY','TCP-ONLY','manual','silent']): run(mode,x)
 finally:
     try:
         try: stop_guard()
