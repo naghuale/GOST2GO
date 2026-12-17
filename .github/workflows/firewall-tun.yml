@@ -50,6 +50,7 @@ jobs:
           export HOME="$RUNNER_TEMP/gost-lab"
           mkdir "$HOME"
           if [[ "${{ matrix.mode }}" == doh || "${{ matrix.mode }}" == dot ]]; then
+            swiftc tests/DNSDefault16.swift -o "$HOME/DNSDefault16"
             swiftc tests/DNSClient15.swift -o "$HOME/DNSClient15"
             file "$HOME/DNSClient15" | grep arm64
           fi

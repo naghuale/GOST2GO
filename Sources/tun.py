@@ -611,5 +611,8 @@ def main():
             raise RuntimeError(f'{original}. TUN cleanup failed: {cleanup}') from original
         raise
 if __name__=='__main__':
-    try:main()
+    try:
+        if sys.argv[1:]==['dns-default']: print(', '.join(default_resolvers()))
+        elif sys.argv[1:]==['dns-local']: print(len(local_records(sys.stdin.read(4097))))
+        else: main()
     except Exception as e:sys.exit(str(e))

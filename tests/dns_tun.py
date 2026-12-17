@@ -396,6 +396,26 @@ def local_probe(lab,host):
     assert not any(srv.local_hits for srv in lab.resolvers)
     print('PASS DNS local A AAAA upstream=0')
 
+@contextlib.contextmanager
+def temporary_default(lab):
+    assert os.uname().machine=='arm64' and lab.ips[1]=='2001:db8:1::42'
+    with subprocess.Popen([lab.base/'DNSDefault16','github-arm64-dns16'],
+                          stdin=subprocess.PIPE,stdout=subprocess.PIPE) as helper:
+        try:
+            assert select.select([helper.stdout],[],[],5)[0] and helper.stdout.readline()==b'ready\n'
+            print('DNS temporary service active')
+            try: lab.wait(lambda:lab.tun.default_resolvers()==[lab.ips[1]])
+            except AssertionError:
+                data=subprocess.check_output(['/usr/sbin/scutil','--dns'],text=True,timeout=3)
+                print('DNS default mismatch, lab servers in non-scoped list',
+                      data.split('DNS configuration (for ')[0].count(lab.ips[1]))
+                raise
+            yield
+        finally:
+            helper.stdin.close()
+            assert helper.wait(timeout=5)==0
+            print('PASS DNS temporary service removed')
+
 def test_default(lab,cfg,observe):
     # No supplemental zone for these names. Require macOS to select only the
     # lab address before asking the system APIs. Never probe the old resolver.
@@ -406,12 +426,13 @@ def test_default(lab,cfg,observe):
     assert old and lab.ips[1] not in old
     zone='g2g'+os.urandom(6).hex()+'.test'
     try:
-        with tunnel(lab,native):
+        with tunnel(lab,native),temporary_default(lab):
             lab.tun.inspect_guard()
             lab.wait(lambda:lab.tun.default_resolvers()==[lab.ips[1]])
             print('PASS DNS default selected IPv6')
-            assert system_probe(lab,zone,'default',0)
-            assert concurrent_clients(lab,zone,'default',0)
+            time.sleep(1)
+            assert system_probe(lab,zone,'default',1)
+            assert concurrent_clients(lab,zone,'default',1)
             local_probe(lab,'printer.home.arpa')
             assert not observe(),'default DNS bypass'
             for server in lab.resolvers: server.down.set()
