@@ -145,10 +145,13 @@ def ingress(lab,interface):
             return proc.poll() is None and required<=seen
         try:
             lab.ingress=verify
-            for _ in range(6):
-                assert select.select([proc.stderr],[],[],4)[0],'TUN monitor startup'
-                if b'listening on' in proc.stderr.readline(): break
-            else: raise AssertionError('TUN monitor unavailable')
+            # select() cannot see a second line already buffered by readline().
+            startup=b''
+            while b'listening on' not in startup:
+                assert select.select([proc.stderr],[],[],5)[0],'TUN monitor startup'
+                chunk=os.read(proc.stderr.fileno(),4096)
+                assert chunk and len(startup)<8192,'TUN monitor unavailable'
+                startup+=chunk
             yield
         finally:
             lab.ingress=None
